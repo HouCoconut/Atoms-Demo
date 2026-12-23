@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Atoms-Demo 交付说明</title>
+<style>
+  :root {
+    --accent: #5b57d6;
+    --accent-soft: #f2f1ff;
+    --ink: #1f2430;
+    --body: #333a48;
+    --dim: #6b7385;
+    --line: #e8eaf0;
+    --paper: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #f4f5f9;
+    color: var(--body);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 15px;
+    line-height: 1.85;
+    -webkit-font-smoothing: antialiased;
+  }
+  #doc {
+    max-width: 920px;
+    margin: 40px auto 80px;
+    padding: 56px 64px 64px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 6px 30px rgba(31, 36, 48, .06);
+  }
+  h1 {
+    margin: 0 0 26px;
+    padding-bottom: 18px;
+    border-bottom: 2px solid var(--accent);
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: .5px;
+    color: var(--ink);
+  }
+  h2 {
+    margin: 46px 0 18px;
+    padding-left: 13px;
+    border-left: 4px solid var(--accent);
+    font-size: 21px;
+    font-weight: 700;
+    line-height: 1.4;
+    color: var(--ink);
+  }
+  h3 {
+    margin: 30px 0 12px;
+    font-size: 16.5px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  p { margin: 12px 0; }
+  strong { color: var(--ink); font-weight: 700; }
+  em { color: var(--dim); }
+  a { color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(91,87,214,.35); }
+  code {
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: #f2f3f7;
+    color: #4a4f8a;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    font-size: 12.5px;
+  }
+  blockquote {
+    margin: 22px 0 8px;
+    padding: 18px 22px 14px;
+    border-left: 4px solid var(--accent);
+    border-radius: 0 8px 8px 0;
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+  blockquote p { margin: 0 0 12px; font-size: 15px; }
+  blockquote ul { margin: 0; padding-left: 20px; }
+  blockquote li { margin: 4px 0; font-size: 14px; }
+  ol, ul { margin: 12px 0; padding-left: 26px; }
+  li { margin: 9px 0; }
+  ol > li::marker { color: var(--accent); font-weight: 700; }
+  ul > li::marker { color: var(--accent); }
+  hr { margin: 36px 0; border: 0; border-top: 1px solid var(--line); }
+  table {
+    width: 100%;
+    margin: 18px 0 24px;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    line-height: 1.7;
+  }
+  th {
+    padding: 11px 13px;
+    background: #f0effc;
+    color: #3b387f;
+    font-weight: 700;
+    text-align: left;
+    border: 1px solid #dddaf5;
+    white-space: nowrap;
+  }
+  td {
+    padding: 11px 13px;
+    border: 1px solid var(--line);
+    vertical-align: top;
+  }
+  tbody tr:nth-child(even) td { background: #fafbfe; }
+  td:first-child { font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .pill {
+    display: inline-block;
+    padding: 1px 9px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .p0 { background: #d9584e; }
+  .p1 { background: #e0913a; }
+  .p2 { background: #8a91a3; }
+  .lead {
+    margin: 0 0 4px;
+    font-size: 13px;
+    color: var(--dim);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+  @media (max-width: 700px) {
+    #doc { margin: 0; padding: 28px 20px 48px; border: 0; border-radius: 0; }
+    table { font-size: 12px; }
+    td, th { padding: 8px; }
+  }
+</style>
+</head>
+<body>
+<div id="doc">
+  <p style="margin:0 0 18px;font-size:13px;"><a href="/" style="border:0;">← 返回 Atoms-Demo</a></p>
+  <p class="lead">ROOT · AI Native 全栈工程师笔试</p>
+  <h1>Atoms-Demo 交付说明</h1>
+
+  <blockquote>
+    <p>多智能体协作生成可运行的网页应用：意图路由判断你要做什么，Mike 规划并产出 Spec，人工批准后 Alex 写代码，Verifier 校验（静态检查 + 预览页运行时错误上报，有错自动修复一轮），产物以可视化网页形式实时预览，支持多轮修改与版本回滚。</p>
+    <ul>
+      <li>在线体验：<a href="https://atoms.stargaze.com.cn">https://atoms.stargaze.com.cn</a></li>
+      <li>源代码：<a href="https://github.com/HouCoconut/Atoms-Demo">https://github.com/HouCoconut/Atoms-Demo</a></li>
+      <li>技术栈：Vue 3 + Vite / FastAPI + deepagents + LangChain + LangGraph / DeepSeek / PostgreSQL / Redis</li>
+    </ul>
+  </blockquote>
+
+  <hr />
+
+  <h2>一、实现思路与关键取舍</h2>
+
+  <h3>1. 任务拆解：把「一句话生成应用」拆成可观测的流水线</h3>
+  <p>参考 Atoms 的交互形态，但没有把「生成」做成一个黑盒调用，而是拆成一条有状态、可回放、可干预的流水线：</p>
+  <ol>
+    <li><strong>意图路由（Router）</strong>：先判断用户要的是 <code>build</code>（生成/修改应用）、<code>chat</code>（咨询）、<code>search</code>（实时信息）还是 <code>clarify</code>（意图不清），输出 <code>{intent, reason, queries[], needs_location}</code>。只有 build 才创建 run，避免把闲聊也算成一次生成任务。</li>
+    <li><strong>规划（Mike / Team Leader）</strong>：把需求转成执行计划与 Spec（页面分区、交互特性、视觉风格、验收标准），<strong>先给人看，再批准执行</strong>。等待审批是刻意保留的人工干预点，也是 Atoms 类产品的核心交互体验。</li>
+    <li><strong>实现（Alex / Engineer）</strong>：基于 Spec 写代码，产物从 deepagents 的文件状态中提取，写入版本表。</li>
+    <li><strong>验证（Verifier，确定性步骤而非 LLM）</strong>：静态检查 HTML 结构、资源引用等；运行时错误由预览页注入的上报脚本回传，触发 Alex 自动修复最多一轮。</li>
+    <li><strong>交付与迭代</strong>：版本卡片 + 预览 iframe + 下一步修改建议；支持基于已有版本继续对话修改、回滚到任意版本。</li>
+  </ol>
+  <p><code>chat / search / clarify</code> 三类走 Responder 直接回复（联网搜索用 DeepSeek 服务端 <code>deepseek_web_search</code> 工具并附来源），不创建 run。</p>
+  <p>run 状态机：<code>queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded</code>，旁路 <code>failed / cancelled / declined</code>；数据库用部分唯一索引保证「一个项目同时只有一个活跃 run」。</p>
+
+  <h3>2. 技术选型</h3>
+  <table>
+    <thead><tr><th>层面</th><th>选择</th><th>理由</th></tr></thead>
+    <tbody>
+      <tr><td>前端</td><td>Vue 3 + Vite，纯 API 驱动</td><td>工作台状态多、事件流密集，组件化拆分清晰；构建产物可直接由 nginx 托管</td></tr>
+      <tr><td>后端</td><td>FastAPI + asyncio</td><td>SSE 长连接、后台任务、异步 DB/Redis 客户端天然契合；单进程即可承载</td></tr>
+      <tr><td>Agent 框架</td><td>deepagents + LangChain + LangGraph + langchain-deepseek</td><td>复用 <code>create_deep_agent</code> 自带的文件工具与结构化输出（<code>ToolStrategy</code>），不自己造工具循环</td></tr>
+      <tr><td>模型</td><td>统一 deepseek-flash，<code>reasoning_effort=low</code></td><td>成本与延迟可控；对偶发的函数参数 JSON 尾部脏字符做了 <code>raw_decode</code> 兜底 + 重试</td></tr>
+      <tr><td>持久化</td><td>PostgreSQL（项目/消息/run/步骤/事件/版本）</td><td>事件需要有序回放与去重，关系表 + <code>BIGSERIAL</code> 自增 id 最直接</td></tr>
+      <tr><td>实时通道</td><td>Redis Pub/Sub + SSE</td><td>事件先落 PG 再 PUBLISH；SSE 先订阅 → 回放 → 去重，配合 15s 心跳，刷新页面不丢过程</td></tr>
+      <tr><td>部署</td><td>nginx + systemd + certbot</td><td>单机部署依赖最少，不引入 Docker / 容器编排；SSE 路径单独关闭缓冲并设长超时</td></tr>
+    </tbody>
+  </table>
+
+  <h3>3. 关键取舍（以及放弃的东西）</h3>
+  <ul>
+    <li><strong>单进程 uvicorn，而不是多 worker</strong>：SSE 订阅依赖进程内 asyncio 队列，靠 Redis Pub/Sub 做跨进程广播。选单进程换取简单与低内存（RSS 约 140MB），代价是执行面无法水平扩展；把这个明确列为后续演进项，而不是假装已经解决。</li>
+    <li><strong>事件先落库再广播</strong>：宁可多一次写，也要让「刷新页面 / 打开历史会话」能完整回放过程，并让多实例下的去重有依据。</li>
+    <li><strong>产物限定单文件 <code>index.html</code></strong>：6–8 小时的量级里，把复杂度控制在「可生成、可预览、可回滚」闭环上，而不引入多页路由与前端构建链；预览直接由后端路由提供，注入上报脚本但<strong>不改落库文件</strong>，落库源码保持干净。</li>
+    <li><strong>不做登录与多租户</strong>：题目要求「无需注册功能」，且裸页面更适合演示；相应地不做鉴权/限流，DeepSeek 额度消耗由自己承担。</li>
+    <li><strong>运行时校验依赖预览页上报</strong>：<em>用真实浏览器里的错误（而非模拟）驱动自动修复，但只有用户打开预览才触发；上报脚本会忽略浏览器扩展（如 MetaMask）注入的报错，避免误触发修复白白多生成一个版本。已在「未实现」里如实标注，无头浏览器校验列为后续 P0。</em></li>
+    <li><strong>统一模型 + 确定性 Verifier</strong>：不把校验再交给一次 LLM 调用，减少不确定性、延迟与成本；建议生成、修复等旁路都设为异步且带超时，不阻塞主流程。</li>
+    <li><strong>审批不可绕过、取消不可写版本</strong>：<code>_create_version</code> 在事务内对 run 加 <code>FOR UPDATE</code> 再检查状态，<code>cancelled</code> 时返回空；运行时错误上报也会校验「当前 active 版本是否由该 run 产出」，过期上报按 <code>stale-version</code> 忽略，避免旧预览页把新版本带偏。</li>
+  </ul>
+
+  <h3>4. 可靠性与体验上的几个设计点</h3>
+  <ul>
+    <li><strong>重启可恢复</strong>：Redis 实例心跳（<code>atoms:instance:*</code>，5s 心跳 / 20s 过期）+ run 归属（<code>atoms:runowner:*</code>）；启动时只收尾「归属实例已失联」的 run，轮次锁清理也按实例存活判断，避免多实例互相误杀。</li>
+    <li><strong>锁</strong>：项目级 run 锁（TTL 1800s）与轮次锁（600s）分别约束「同一时刻一个活跃 run」与「同一时刻一个对话轮次」；turn 锁值带实例前缀，删除会话时释放等待中的 run 锁。</li>
+    <li><strong>前端韧性</strong>：失败卡片可用同一句指令重试、失败轮次一键重发、剪贴板在 HTTP 非安全上下文下三级降级、移动端 ≤860px 自动收起侧栏；消息队列在前端串行接力（不持久化，刷新即清空，这一点如实标注为边界）。</li>
+  </ul>
+
+  <hr />
+
+  <h2>二、当前完成程度</h2>
+
+  <h3>已实现</h3>
+  <ul>
+    <li><strong>核心闭环</strong>：一句话 → 路由 → 规划/Spec → 人工批准 → 生成 → 校验 → 自动修复（1 轮）→ 版本 → 实时预览 → 多轮修改 → 回滚，全部走真实后端，无 Mock 引擎或示例模板。</li>
+    <li><strong>可观测过程</strong>：run 状态机、步骤卡片、token 用量与耗时、SSE 实时事件流（先订阅→回放→去重）、15s 心跳。</li>
+    <li><strong>Agent 分工</strong>：Router / Mike / Alex / Verifier / Responder / Suggester，含联网搜索并附来源、版本完成后的下一步修改建议。</li>
+    <li><strong>延展能力</strong>：位置确认卡片（浏览器精确定位 + IP 城市估算 + 手输城市）、意图澄清、失败重试、剪贴板降级、移动端适配。</li>
+    <li><strong>工程质量</strong>：PG 建表随启动自动执行、参数化查询、依赖精确锁版本、CORS 白名单、<code>/health</code> 健康检查、事件查询参数校验、部署配置入库（<code>deploy/</code>）。</li>
+    <li><strong>线上部署</strong>：HTTPS 证书自动续期，SSE 路径关闭 nginx 缓冲并设长超时；<code>KillSignal=SIGINT</code> 保证优雅退出触发心跳注销与锁释放。</li>
+  </ul>
+
+  <h3>未实现 / 已知边界</h3>
+  <ul>
+    <li>生成产物限定单文件 <code>index.html</code>，无多页路由、无构建步骤、无框架工程化。</li>
+    <li>运行时校验依赖用户打开预览才触发；<strong>无头浏览器（Playwright）端到端自动验收未做</strong>。</li>
+    <li>尚未做登录与多租户隔离；题目要求无需注册，故未做鉴权与限流。</li>
+    <li>消息队列仅在前端串行接力：不持久化（刷新/切换会话后清空），不能并发插话或「立即发送」抢占正在跑的任务，需要抢占得先「停止」当前生成。</li>
+    <li>地理位置浏览器精确定位需安全上下文并授权；IP 估算依赖公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市不做行政区划校验。</li>
+    <li>下一步修改建议话语权完全在模型，可能与页面已有能力轻微重复。</li>
+    <li>高并发演进（执行面独立 Worker、Redis Streams、对象存储、沙箱池，见架构文档）属于设计推演，当前实现是单机单进程。</li>
+  </ul>
+
+  <h3>线上自测结果</h3>
+  <p>在公网 <a href="https://atoms.stargaze.com.cn">https://atoms.stargaze.com.cn</a> 完成一次完整冒烟：发一条生成落地页的指令 → 路由判定 build → Mike 产出计划与 Spec → 批准 → Alex 生成（17.7s）→ Verifier 通过 → 产出 v1 与修改建议 → 预览 iframe 正常渲染；SSE 事件经 nginx 实时到达（无缓冲）；<code>/health</code> 全绿。</p>
+
+  <hr />
+
+  <h2>三、如果继续投入时间：扩展方向与优先级</h2>
+  <table>
+    <thead><tr><th>优先级</th><th>方向</th><th>判断理由</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill p0">P0</span></td><td>无头浏览器（Playwright）自动验收，替代依赖用户打开预览才触发的运行时校验</td><td>直接补上「完成度 / 稳定性」最大短板，让自动修复闭环在服务端自洽，且能产出可复现的验收报告</td></tr>
+      <tr><td><span class="pill p0">P0</span></td><td>生成产物工程化：多文件、组件化、按需引入构建链</td><td>单文件 HTML 是演示友好的上限，也是产品化的天花板；解开后才能真正叫「可扩展的产品原型」</td></tr>
+      <tr><td><span class="pill p1">P1</span></td><td>消息队列服务端化：持久化、并发插话与抢占（先停后发 → 可插队）</td><td>当前串行接力是体验上最容易感知的「不像 Atoms」之处，且与后端一个项目一轮次的约束配套设计</td></tr>
+      <tr><td><span class="pill p1">P1</span></td><td>执行面独立 Worker + Redis Streams，把 SSE 订阅与生成执行解耦</td><td>解除单进程限制，是「完成度 → 可规模化」的必经步骤；架构文档已给出演进路径，实现成本较高故排 P1</td></tr>
+      <tr><td><span class="pill p2">P2</span></td><td>登录 / 多租户隔离、鉴权与限流</td><td>演示场景明确说无需注册，属于产品化而非笔试范围，优先级最低</td></tr>
+      <tr><td><span class="pill p2">P2</span></td><td>对象存储 + 沙箱池、版本产物 CDN 化、成本与用量看板</td><td>规模上来之后才产生价值，当前投入产出比低</td></tr>
+    </tbody>
+  </table>
+  <p>优先级判断的逻辑：<strong>先补「验收自洽」与「产物上限」（决定 Demo 是否真的可用、可扩展），再做「交互并发」与「执行面解耦」（决定能不能规模化），最后才是账号体系与基础设施产品化</strong>。</p>
+</div>
+
+</body>
+</html>

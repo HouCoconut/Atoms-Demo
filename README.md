@@ -59,6 +59,8 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 
 线上地址：<https://atoms.stargaze.com.cn>（nginx + uvicorn 单进程 + 本机 PostgreSQL / Redis，2 核 2G 机器加 2G swap 即可跑）。
 
+交付说明在线版：<https://atoms.stargaze.com.cn/delivery.html>（源文件 `frontend/public/delivery.html`，随 `npm run build` 进入 `dist`）。
+
 完整步骤、PG/Redis 内存调参、systemd 与 nginx 配置见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)。要点：
 
 - 前端本地 `npm run build`，把 `backend/app` + `frontend/dist` 打包上传，服务器不需要访问 GitHub
