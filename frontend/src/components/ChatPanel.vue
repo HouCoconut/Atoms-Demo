@@ -254,7 +254,6 @@ watch(
             <span class="q-title">队列</span>
             <span class="q-count">{{ state.queue.length }}</span>
           </button>
-          <span class="q-note">{{ state.queuePaused ? '队列已暂停 · 按 P 继续' : '按 Return 排队…' }}</span>
           <div class="q-actions">
             <button class="q-act" type="button" :title="state.queuePaused ? '继续处理队列（P）' : '暂停处理队列（P）'" @click="toggleQueuePause">{{ state.queuePaused ? '继续' : '暂停' }}</button>
             <button class="q-act" type="button" title="清空队列" @click="clearQueue">清空</button>
@@ -298,7 +297,6 @@ watch(
             </template>
           </li>
         </ul>
-        <div v-if="!state.queueCollapsed" class="q-foot">{{ state.queuePaused ? '已暂停，点击「继续」或按 P 恢复自动发送' : '(Message is queued, press P to pause)' }}</div>
       </div>
 
       <div class="composer" :class="{ busy: busy }">
@@ -431,9 +429,7 @@ watch(
 .q-chev.open { transform: rotate(0deg); }
 .q-title { color: var(--text); }
 .q-count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: #1a1e2b; color: #9d8cff; font-size: 10px; line-height: 15px; text-align: center; }
-.q-note { flex: 1; min-width: 0; color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-panel.paused .q-note { color: #f4c553; }
-.q-actions { display: flex; gap: 2px; flex: none; }
+.q-actions { display: flex; gap: 2px; flex: none; margin-left: auto; }
 .q-act {
   border: none; background: transparent; color: var(--sub); font-size: 11px; line-height: 1.5;
   padding: 2px 6px; border-radius: 6px; transition: 0.14s; white-space: nowrap;
@@ -456,7 +452,6 @@ watch(
   flex: 1; min-width: 0; background: #0f1117; border: 1px solid rgba(157, 140, 255, 0.45);
   border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.5; padding: 2px 6px; outline: none;
 }
-.q-foot { padding: 0 9px 6px; color: var(--dim); font-size: 10.5px; line-height: 1.5; }
 .send-btn.queue { background: var(--panel-3); color: #c9c1ff; }
 .send-btn.queue:hover:not(:disabled) { background: #232838; filter: none; }
 textarea {
