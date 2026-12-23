@@ -57,6 +57,9 @@ const CHAT_MIN = 300
 const CHAT_MAX = 760
 const PREVIEW_MIN = 320 // 预览区至少保留的宽度
 const RESTORE_W = 36 // 侧栏折叠后左侧恢复条的宽度
+const DRAWER_DEFAULT = 560 // 右侧抽屉（代码 / 版本）默认宽度
+const DRAWER_MIN = 360
+const DRAWER_MAX = 960
 
 function readLayout() {
   try {
@@ -70,7 +73,12 @@ function saveLayout() {
   try {
     localStorage.setItem(
       LAYOUT_KEY,
-      JSON.stringify({ sideW: state.sideWidth, chatW: state.chatWidth, sideHidden: state.sideHidden }),
+      JSON.stringify({
+        sideW: state.sideWidth,
+        chatW: state.chatWidth,
+        sideHidden: state.sideHidden,
+        drawerW: state.drawerWidth,
+      }),
     )
   } catch {
     /* ignore */
@@ -98,6 +106,7 @@ export const state = reactive({
   sideWidth: Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, Number(_layout.sideW) || SIDE_DEFAULT))),
   chatWidth: Math.round(Math.min(CHAT_MAX, Math.max(CHAT_MIN, Number(_layout.chatW) || LAYOUT_DEFAULT.chatW))),
   sideHidden: !!_layout.sideHidden,
+  drawerWidth: Math.round(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, Number(_layout.drawerW) || DRAWER_DEFAULT))),
   connected: false,
   booted: false,
   error: '',
@@ -128,9 +137,26 @@ export function clampChatWidth(w) {
   return Math.round(Math.min(max, Math.max(CHAT_MIN, w)))
 }
 
+export function clampDrawerWidth(w) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const max = Math.max(DRAWER_MIN, Math.min(DRAWER_MAX, vw - 200)) // 左侧至少露出 200px
+  return Math.round(Math.min(max, Math.max(DRAWER_MIN, w)))
+}
+
 /** persist=false 用于拖拽过程中（松手时统一 persistLayout） */
 let sidePref = state.sideWidth // 用户最近一次设定的宽度（窗口临时变窄时只夹显示值，不丢设定）
 let chatPref = state.chatWidth
+let drawerPref = state.drawerWidth
+
+export function setDrawerWidth(w, persist = true) {
+  drawerPref = w
+  state.drawerWidth = clampDrawerWidth(w)
+  if (persist) saveLayout()
+}
+
+export function resetDrawerWidth() {
+  setDrawerWidth(DRAWER_DEFAULT)
+}
 
 export function setSideWidth(w, persist = true) {
   sidePref = w
@@ -168,6 +194,7 @@ export function toggleSidebar(force) {
 export function fitLayout() {
   state.sideWidth = clampSideWidth(sidePref ?? state.sideWidth)
   state.chatWidth = clampChatWidth(chatPref ?? state.chatWidth)
+  state.drawerWidth = clampDrawerWidth(drawerPref ?? state.drawerWidth)
 }
 
 /* ---------------- 右侧抽屉：代码 / 版本（按需滑出，默认关闭） ---------------- */

@@ -7,6 +7,8 @@ import {
   toggleSidebar,
   setChatWidth,
   resetChatWidth,
+  setDrawerWidth,
+  resetDrawerWidth,
   fitLayout,
   persistLayout,
 } from './store'
@@ -29,6 +31,26 @@ function startChatDrag(e) {
   const startW = state.chatWidth
   document.body.classList.add('col-resizing')
   const move = (ev) => setChatWidth(startW + ev.clientX - startX, false)
+  const stop = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', stop)
+    window.removeEventListener('pointercancel', stop)
+    document.body.classList.remove('col-resizing')
+    persistLayout()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', stop)
+  window.addEventListener('pointercancel', stop)
+}
+
+/* 拖动右侧抽屉左缘调整宽度（双击恢复默认） */
+function startDrawerDrag(e) {
+  if (e.button !== undefined && e.button !== 0) return
+  e.preventDefault()
+  const startX = e.clientX
+  const startW = state.drawerWidth
+  document.body.classList.add('col-resizing')
+  const move = (ev) => setDrawerWidth(startW - (ev.clientX - startX), false)
   const stop = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', stop)
@@ -72,8 +94,22 @@ function startChatDrag(e) {
               <div v-if="state.drawer" class="drawer-mask" @click="closeDrawer"></div>
             </transition>
             <transition name="drawer">
-              <aside v-if="state.drawer" class="drawer" :aria-label="state.drawer === 'code' ? '代码' : '版本'">
+              <aside
+                v-if="state.drawer"
+                class="drawer"
+                :style="{ width: state.drawerWidth + 'px' }"
+                :aria-label="state.drawer === 'code' ? '代码' : '版本'"
+              >
                 <SidePanel />
+                <div
+                  class="drawer-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整右侧面板宽度"
+                  title="拖动调整面板宽度（双击恢复默认）"
+                  @pointerdown="startDrawerDrag"
+                  @dblclick="resetDrawerWidth"
+                ></div>
               </aside>
             </transition>
           </div>
@@ -134,10 +170,20 @@ function startChatDrag(e) {
 /* ---- 右侧抽屉（代码 / 版本） ---- */
 .drawer {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 30;
-  width: 360px; max-width: 100%;
+  width: 560px; max-width: 100%;
   box-shadow: -18px 0 44px rgba(0, 0, 0, 0.5);
   will-change: transform;
 }
+/* 抽屉左缘拖拽条 */
+.drawer-resizer {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 7px; z-index: 3;
+  cursor: col-resize; touch-action: none;
+}
+.drawer-resizer::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 1px; width: 1px;
+  background: transparent; transition: background 0.15s, width 0.15s;
+}
+.drawer-resizer:hover::after, .drawer-resizer:active::after { background: rgba(157, 140, 255, 0.6); width: 2px; }
 .drawer-mask {
   position: absolute; left: 0; right: 0; top: 46px; bottom: 0; z-index: 20;
   background: rgba(4, 6, 10, 0.45);
