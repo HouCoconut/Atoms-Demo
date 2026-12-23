@@ -16,6 +16,7 @@ from . import cache
 from .agents.mike import MikeError, run_mike
 from .schemas import MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
 from .services import runs as svc
+from .services import turns as turn_svc
 
 router = APIRouter(prefix="/api")
 preview_router = APIRouter()
@@ -86,15 +87,19 @@ async def rollback(project_id: uuid.UUID, body: RollbackRequest) -> dict:
         raise _http(exc) from exc
 
 
-# ---------------- 消息 → run ----------------
+# ---------------- 消息 → 意图路由 → run / 回复 ----------------
 
 @router.post("/projects/{project_id}/messages", status_code=202)
 async def post_message(project_id: uuid.UUID, body: MessageCreate, background: BackgroundTasks) -> dict:
+    """用户消息先落库并占轮次锁，后台做意图识别：build 走 Mike 规划+审批，chat/search/clarify 直接回复。"""
     try:
-        res = await svc.start_run(project_id, body.content)
+        res = await turn_svc.begin_turn(project_id, body.content)
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from exc
-    background.add_task(svc.execute_mike_run, uuid.UUID(res["run_id"]), project_id, body.content.strip())
+    background.add_task(
+        turn_svc.execute_turn,
+        uuid.UUID(res["turn_id"]), project_id, uuid.UUID(res["message_id"]), body.content.strip(),
+    )
     return res
 
 

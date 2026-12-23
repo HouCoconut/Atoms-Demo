@@ -1,4 +1,4 @@
-"""端到端冒烟：项目 → SSE → 审批 → Alex 生成 → Verifier → 预览/下载 → 运行时错误自修复 → 多轮修改 → 取消。
+"""端到端冒烟：意图路由（chat / search / clarify / build）→ 审批 → Alex 生成 → Verifier → 预览/下载 → 运行时错误自修复 → 多轮修改 → 取消。
 
 用法（先启动后端 `python -m uvicorn app.main:app --port 8000`）：
     python scripts/e2e_smoke.py [base_url]
@@ -48,6 +48,43 @@ def wait_version(project_id: str, count: int, timeout: float = 150.0) -> None:
     raise TimeoutError(f"项目 {project_id} 未在 {timeout}s 内产出第 {count} 个版本")
 
 
+def wait_run_for_message(project_id: str, message_id: str, timeout: float = 90.0) -> str:
+    """消息先经 Router 识别意图；build 意图才会创建 run（trigger_message_id = 该消息）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        detail = httpx.get(f"{BASE}/api/projects/{project_id}", timeout=10).json()
+        for r in detail["runs"]:
+            if r.get("trigger_message_id") == message_id:
+                return r["id"]
+        time.sleep(0.3)
+    raise TimeoutError(f"消息 {message_id} 未在 {timeout}s 内路由到 build run")
+
+
+def post_message(project_id: str, content: str, timeout: float = 10.0) -> dict:
+    """发消息；上一条轮次的锁刚释放时可能 409，短暂重试。"""
+    deadline = time.time() + timeout
+    while True:
+        r = httpx.post(f"{BASE}/api/projects/{project_id}/messages", json={"content": content}, timeout=15)
+        if r.status_code == 202:
+            return r.json()
+        if r.status_code == 409 and time.time() < deadline:
+            time.sleep(0.3)
+            continue
+        raise AssertionError((r.status_code, r.text))
+
+
+def wait_assistant(project_id: str, after_count: int, timeout: float = 70.0) -> tuple[dict, dict]:
+    """等待 assistant 消息数量超过 after_count，返回 (该条 assistant 消息, 项目详情)。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        detail = httpx.get(f"{BASE}/api/projects/{project_id}", timeout=10).json()
+        outs = [m for m in detail["messages"] if m["role"] == "assistant"]
+        if len(outs) > after_count:
+            return outs[after_count], detail
+        time.sleep(0.4)
+    raise TimeoutError(f"项目 {project_id} 未在 {timeout}s 内收到第 {after_count + 1} 条 assistant 回复")
+
+
 def main() -> None:
     h = httpx.get(f"{BASE}/health", timeout=10).json()
     assert h["status"] == "ok", h
@@ -60,13 +97,13 @@ def main() -> None:
     threading.Thread(target=read_sse, args=(f"{BASE}/api/projects/{pid}/stream", events, stop), daemon=True).start()
     time.sleep(0.5)
 
-    # 2) 发消息 → Mike 规划 → waiting_approval
+    # 2) 发消息 → Router 识别 build → Mike 规划 → waiting_approval
     r = httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "做一个极简待办清单网页，可以添加和完成待办"}, timeout=15)
-    assert r.status_code == 202, (r.status_code, r.text)
-    run_id = r.json()["run_id"]
+    assert r.status_code == 202 and r.json()["status"] == "routing", (r.status_code, r.text)
+    run_id = wait_run_for_message(pid, r.json()["message_id"])
     run = wait_status(run_id, {"waiting_approval", "failed"})
     assert run["status"] == "waiting_approval", run
-    print("[1] mike ok:", run["plan"]["title"], "| tokens:", run["tokens_in"] + run["tokens_out"])
+    print("[1] route=build → mike ok:", run["plan"]["title"], "| tokens:", run["tokens_in"] + run["tokens_out"])
     assert httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "再来"}, timeout=10).status_code == 409
 
     # 3) 批准 → Alex 生成 → Verifier → succeeded
@@ -125,7 +162,7 @@ def main() -> None:
     # 7) 多轮修改（modify）：发新消息 → 审批 → v3
     r = httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "把主题改成深色，并把输入框固定在底部"}, timeout=15)
     assert r.status_code == 202, r.text
-    run2 = r.json()["run_id"]
+    run2 = wait_run_for_message(pid, r.json()["message_id"])
     run = wait_status(run2, {"waiting_approval", "failed"})
     assert run["status"] == "waiting_approval" and run["intent"] == "modify", run
     assert httpx.post(f"{BASE}/api/runs/{run2}/approve", timeout=10).status_code == 200
@@ -144,13 +181,52 @@ def main() -> None:
     # 9) decline 与 cancel 旁路
     pid2 = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 旁路"}, timeout=10).json()["id"]
     r = httpx.post(f"{BASE}/api/projects/{pid2}/messages", json={"content": "做一个个人作品集页面"}, timeout=15)
-    run3 = r.json()["run_id"]
+    run3 = wait_run_for_message(pid2, r.json()["message_id"])
     wait_status(run3, {"waiting_approval", "failed"})
     assert httpx.post(f"{BASE}/api/runs/{run3}/decline", timeout=10).json()["status"] == "declined"
     r = httpx.post(f"{BASE}/api/projects/{pid2}/messages", json={"content": "做一个产品落地页"}, timeout=15)
     assert r.status_code == 202, r.text
-    assert httpx.post(f"{BASE}/api/runs/{r.json()['run_id']}/cancel", timeout=10).json()["status"] == "cancelled"
+    run4 = wait_run_for_message(pid2, r.json()["message_id"])
+    wait_status(run4, {"waiting_approval", "failed"})
+    assert httpx.post(f"{BASE}/api/runs/{run4}/cancel", timeout=10).json()["status"] == "cancelled"
     print("[9] decline & cancel ok")
+
+    # 10) 意图路由：chat / search / clarify 直接回复（不产生 run），build 仍走规划与审批
+    pid3 = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 意图路由"}, timeout=10).json()["id"]
+
+    turn = post_message(pid3, "做一个响应式布局要注意哪些问题？")
+    msg, detail = wait_assistant(pid3, 0)
+    meta = msg["meta"] or {}
+    assert meta.get("intent") == "chat", meta
+    assert len(msg["content"]) >= 20 and not detail["runs"], (msg["content"], [r["status"] for r in detail["runs"]])
+    print("[10a] route=chat ok:", msg["content"][:46].replace("\n", " "), "…")
+
+    turn = post_message(pid3, "最近一周 AI 领域有什么重要新闻？")
+    msg, detail = wait_assistant(pid3, 1)
+    meta = msg["meta"] or {}
+    assert meta.get("intent") == "search", meta
+    assert len(msg["content"]) >= 20 and meta.get("queries"), meta
+    srcs = meta.get("sources") or []
+    print("[10b] route=search ok:", f"queries={meta['queries']}", f"| sources={len(srcs)}", "|", msg["content"][:40].replace("\n", " "), "…")
+
+    turn = post_message(pid3, "帮我弄一下")
+    msg, detail = wait_assistant(pid3, 2)
+    meta = msg["meta"] or {}
+    assert meta.get("intent") == "clarify", meta
+    assert ("？" in msg["content"] or "?" in msg["content"]) and not detail["runs"], msg["content"]
+    print("[10c] route=clarify ok:", msg["content"])
+
+    ev_types = [e["type"] for e in httpx.get(f"{BASE}/api/projects/{pid3}/events", timeout=10).json()["items"]]
+    for need in ("message.created", "turn.started", "route.decided", "turn.stage"):
+        assert need in ev_types, f"意图路由事件缺少 {need}: {ev_types}"
+    assert not detail["runs"], "chat/search/clarify 不应创建 run"
+
+    turn = post_message(pid3, "做一个极简待办应用")
+    run5 = wait_run_for_message(pid3, turn["message_id"])
+    run = wait_status(run5, {"waiting_approval", "failed"})
+    assert run["status"] == "waiting_approval" and run["intent"] == "create", (run["status"], run.get("error"))
+    assert httpx.post(f"{BASE}/api/runs/{run5}/cancel", timeout=10).json()["status"] == "cancelled"
+    print("[10d] route=build ok: 同一会话先聊天后建站，仍正常进入规划与审批")
 
     stop.set()
     print("\nALL PASSED")

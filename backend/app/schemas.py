@@ -104,3 +104,35 @@ class RuntimeErrorReport(BaseModel):
 
 class RollbackRequest(BaseModel):
     version_id: str
+
+
+# ---------- 意图路由（Router）与对话回复（Responder） ----------
+
+class RouteDecision(BaseModel):
+    """意图识别结果：build 生成页面 / chat 咨询回答 / search 联网查询 / clarify 反问澄清。"""
+
+    intent: Literal["build", "chat", "search", "clarify"] = Field(
+        description="build=要生成或修改页面/应用；chat=咨询或概念解释，可直接回答；search=需要联网查询实时/外部信息；clarify=意图不明确，需要反问用户"
+    )
+    reason: str = Field(description="一句话判断理由，30 字内")
+    queries: list[str] = Field(
+        default_factory=list,
+        max_length=3,
+        description="仅 search 时填写 1-3 个简洁检索词（保留关键实体与时间）；其它意图必须为空数组",
+    )
+
+
+class RouterRequest(BaseModel):
+    message: str = Field(min_length=1)
+    project_name: str | None = None
+    has_app: bool = Field(default=False, description="当前项目是否已有生成过的版本（有版本时的修改诉求优先 build）")
+    history: list[str] = Field(default_factory=list, description="最近对话（role: content 形式）")
+
+
+class ReplyResult(BaseModel):
+    """对话型回复（chat / clarify / search）的产物。"""
+
+    content: str
+    sources: list[dict] = Field(default_factory=list, description="search 时的来源：[{title,url,site_name,snippet}]")
+    queries: list[str] = Field(default_factory=list, description="search 时实际执行的检索词")
+    meta: UsageMeta

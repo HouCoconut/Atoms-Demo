@@ -95,22 +95,22 @@ function openNew() {
 <style scoped>
 .preview { height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .toolbar {
-  flex: none; height: 46px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  flex: none; height: 46px; display: flex; align-items: center; gap: 8px; padding: 0 12px; min-width: 0;
   border-bottom: 1px solid var(--line); background: #0d0f15;
 }
-.tb-title { font-size: 12.5px; font-weight: 600; color: var(--sub); }
-.flex { flex: 1; }
+.tb-title { flex: none; font-size: 12.5px; font-weight: 600; color: var(--sub); white-space: nowrap; }
+.flex { flex: 1 1 0; min-width: 4px; }
 
-.ver-select { position: relative; }
+.ver-select { position: relative; flex: 0 1 210px; min-width: 0; }
 .ver-select select {
-  appearance: none; -webkit-appearance: none; height: 28px; padding: 0 24px 0 9px; max-width: 210px;
+  appearance: none; -webkit-appearance: none; width: 100%; height: 28px; padding: 0 24px 0 9px;
   background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px;
-  font-size: 11.5px; outline: none; cursor: pointer;
+  font-size: 11.5px; outline: none; cursor: pointer; text-overflow: ellipsis;
 }
 .ver-select select:focus { border-color: rgba(157, 140, 255, 0.5); }
 .sel-ic { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); width: 12px; height: 12px; color: var(--dim); pointer-events: none; }
 
-.device-toggle { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 2px; gap: 2px; }
+.device-toggle { flex: none; display: inline-flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 2px; gap: 2px; }
 .device-toggle button {
   width: 26px; height: 24px; border: none; border-radius: 6px; background: transparent; color: var(--dim);
   display: grid; place-items: center;
@@ -119,10 +119,11 @@ function openNew() {
 .device-toggle button.on { background: var(--panel-3); color: var(--text); }
 .device-toggle button:hover:not(.on) { color: var(--sub); }
 
-.repair { height: 28px; color: #c9c1ff; border-color: rgba(157, 140, 255, 0.28); background: rgba(157, 140, 255, 0.08); }
+.repair { flex: none; height: 28px; white-space: nowrap; color: #c9c1ff; border-color: rgba(157, 140, 255, 0.28); background: rgba(157, 140, 255, 0.08); }
 .repair:hover:not(:disabled) { background: rgba(157, 140, 255, 0.16); border-color: rgba(157, 140, 255, 0.45); }
+.toolbar .pill { flex: none; white-space: nowrap; }
 .icon-btn {
-  width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+  flex: none; width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent;
   color: var(--sub); display: grid; place-items: center; transition: 0.15s;
 }
 .icon-btn svg { width: 14px; height: 14px; }

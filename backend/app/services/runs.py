@@ -132,8 +132,11 @@ async def get_project(project_id: uuid.UUID) -> dict:
 
 # ---------------- runs：创建与规划 ----------------
 
-async def start_run(project_id: uuid.UUID, content: str) -> dict:
-    """创建 user message + run(queued)，拿不到项目锁或撞唯一索引都返回 Conflict。"""
+async def start_run(project_id: uuid.UUID, content: str, *, message_id: uuid.UUID | None = None) -> dict:
+    """创建 run(queued) 并拿项目锁；撞锁或撞唯一索引都返回 Conflict。
+
+    message_id 由调用方给出时（意图路由已把用户消息落库），不再重复插入 user message。
+    """
     content = content.strip()
     if not content:
         raise ConflictError("消息不能为空")
@@ -142,17 +145,18 @@ async def start_run(project_id: uuid.UUID, content: str) -> dict:
     if proj is None:
         raise NotFoundError("项目不存在")
 
-    run_id, msg_id = uuid.uuid4(), uuid.uuid4()
+    run_id, msg_id = uuid.uuid4(), message_id or uuid.uuid4()
     if not await acquire_run_lock(str(project_id), str(run_id)):
         raise ConflictError("该项目已有正在进行的生成，请等待完成或先停止")
 
     try:
         async with pool().acquire() as conn:
             async with conn.transaction():
-                await conn.execute(
-                    "INSERT INTO messages (id, project_id, role, content) VALUES ($1, $2, 'user', $3)",
-                    msg_id, project_id, content,
-                )
+                if message_id is None:
+                    await conn.execute(
+                        "INSERT INTO messages (id, project_id, role, content) VALUES ($1, $2, 'user', $3)",
+                        msg_id, project_id, content,
+                    )
                 await conn.execute(
                     "INSERT INTO runs (id, project_id, status, trigger_message_id) VALUES ($1, $2, 'queued', $3)",
                     run_id, project_id, msg_id,
@@ -164,8 +168,9 @@ async def start_run(project_id: uuid.UUID, content: str) -> dict:
         await release_run_lock(str(project_id), str(run_id))
         raise
 
-    await emit_event(project_id, run_id, "message.created", {"message": {"id": str(msg_id), "role": "user", "content": content}})
-    await emit_event(project_id, run_id, "run.created", {"status": "queued"})
+    if message_id is None:
+        await emit_event(project_id, run_id, "message.created", {"message": {"id": str(msg_id), "role": "user", "content": content}})
+    await emit_event(project_id, run_id, "run.created", {"status": "queued", "message_id": str(msg_id)})
     return {"run_id": str(run_id), "message_id": str(msg_id), "status": "queued"}
 
 

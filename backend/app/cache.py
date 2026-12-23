@@ -61,9 +61,22 @@ async def publish_event(project_id: str, event: dict[str, Any]) -> None:
     await client().publish(channel(project_id), json.dumps(event, ensure_ascii=False))
 
 
+def turn_key(project_id: str) -> str:
+    """消息轮次锁（意图识别 + 对话回复阶段）：与生成 run 锁分开，避免聊天占用生成锁。"""
+    return f"{get_settings().redis_prefix}turn:project:{project_id}"
+
+
 async def acquire_run_lock(project_id: str, run_id: str, ttl_s: int = 600) -> bool:
     return bool(await client().set(lock_key(project_id), run_id, nx=True, ex=ttl_s))
 
 
 async def release_run_lock(project_id: str, run_id: str) -> None:
     await client().eval(_UNLOCK_LUA, 1, lock_key(project_id), run_id)
+
+
+async def acquire_turn_lock(project_id: str, holder: str, ttl_s: int = 180) -> bool:
+    return bool(await client().set(turn_key(project_id), holder, nx=True, ex=ttl_s))
+
+
+async def release_turn_lock(project_id: str, holder: str) -> None:
+    await client().eval(_UNLOCK_LUA, 1, turn_key(project_id), holder)

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { state, sendMessage, stopRun } from '../store'
+import { state, busy, sendMessage, stopRun } from '../store'
 import RunCard from './RunCard.vue'
 
 const draft = ref('')
@@ -9,8 +9,51 @@ const input = ref(null)
 
 const hasVersions = computed(() => state.versions.length > 0)
 
+const INTENT_LABEL = { search: '联网搜索', chat: '咨询解答', clarify: '需要你补充' }
+function intentLabel(intent) {
+  return INTENT_LABEL[intent] || ''
+}
+
+// 轻量安全渲染：先转义 HTML，再把 **加粗**、`行内代码` 与「- 列表」转成排版元素
+function escapeHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+function inlineMd(s) {
+  return s
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+}
+function renderRich(text) {
+  const out = []
+  for (const raw of escapeHtml(text).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    const m = line.match(/^[-*•]\s+(.*)$/)
+    if (m) out.push(`<div class="li"><span class="li-dot">•</span><span>${inlineMd(m[1])}</span></div>`)
+    else out.push(`<div class="ln">${inlineMd(line)}</div>`)
+  }
+  return out.join('')
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
+
+const THINK_LABEL = {
+  routing: '正在理解你的意图…',
+  planning: '正在生成执行计划…',
+  chat: '正在思考…',
+  search: '正在联网搜索…',
+  clarify: '正在整理回复…',
+}
+const thinkingLabel = computed(() => THINK_LABEL[state.thinkStage] || '正在处理…')
+
 const suggestion = computed(() => {
-  if (!state.project || state.running) return ''
+  if (!state.project || busy.value) return ''
   const name = state.project.name || ''
   if (!state.versions.length) return ''
   if (name.includes('待办')) return '改成深色主题，并把输入框固定到底部'
@@ -25,14 +68,14 @@ const runningLabel = computed(() => {
 
 function submit() {
   const t = draft.value.trim()
-  if (!t || state.running) return
+  if (!t || busy.value) return
   draft.value = ''
   sendMessage(t)
   if (input.value) input.value.style.height = 'auto'
 }
 
 function useSuggestion() {
-  if (!suggestion.value || state.running) return
+  if (!suggestion.value || busy.value) return
   sendMessage(suggestion.value)
 }
 
@@ -67,8 +110,39 @@ watch(
         <div v-if="item.kind === 'user'" class="user-row">
           <div class="user-bubble">{{ item.text }}</div>
         </div>
+        <div v-else-if="item.kind === 'assistant'" class="assistant-row">
+          <div class="assistant-bubble">
+            <span
+              v-if="item.intent"
+              class="a-tag"
+              :class="item.intent"
+              :title="item.reason || (item.queries.length ? '检索：' + item.queries.join(' / ') : '')"
+            >{{ intentLabel(item.intent) }}</span>
+            <div class="a-text" v-html="renderRich(item.text)"></div>
+            <div v-if="item.sources && item.sources.length" class="a-sources">
+              <a
+                v-for="s in item.sources"
+                :key="s.url"
+                class="a-src"
+                :href="s.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="s.snippet || s.title"
+              >
+                <span class="a-src-site">{{ s.site_name || hostOf(s.url) }}</span>
+                <span class="a-src-title">{{ s.title }}</span>
+              </a>
+            </div>
+          </div>
+        </div>
         <RunCard v-else :run="item" />
       </template>
+      <div v-if="state.thinking" class="assistant-row">
+        <div class="assistant-bubble thinking">
+          <span class="dots"><i></i><i></i><i></i></span>
+          <span>{{ thinkingLabel }}</span>
+        </div>
+      </div>
     </div>
 
     <footer class="composer-wrap">
@@ -76,19 +150,19 @@ watch(
         <span>{{ state.error }}</span>
         <button class="err-x" title="关闭" @click="state.error = ''">×</button>
       </div>
-      <button v-if="suggestion" class="suggest" :disabled="state.running" @click="useSuggestion">
+      <button v-if="suggestion" class="suggest" :disabled="busy" @click="useSuggestion">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6L8 2z"/></svg>
         <span class="sg-label">试试</span>
         <span class="sg-text">{{ suggestion }}</span>
         <svg class="sg-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
       </button>
 
-      <div class="composer" :class="{ busy: state.running }">
+      <div class="composer" :class="{ busy: busy }">
         <textarea
           ref="input"
           v-model="draft"
           rows="1"
-          placeholder="继续描述你想修改的地方…"
+          placeholder="描述你想修改的地方，或直接提问…"
           @keydown="onKey"
           @input="autoGrow"
         ></textarea>
@@ -97,7 +171,7 @@ watch(
             <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
             停止
           </button>
-          <button v-else class="send-btn" :disabled="!draft.trim()" title="发送" @click="submit">
+          <button v-else class="send-btn" :disabled="!draft.trim() || busy" title="发送" @click="submit">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V4m0 0L4.2 7.8M8 4l3.8 3.8"/></svg>
           </button>
         </div>
@@ -116,6 +190,43 @@ watch(
   padding: 9px 12px; border-radius: 12px 12px 4px 12px; font-size: 13px; line-height: 1.55;
   white-space: pre-wrap; word-break: break-word;
 }
+
+.assistant-row { display: flex; justify-content: flex-start; animation: fadeUp 0.22s ease both; }
+.assistant-bubble {
+  max-width: 92%; background: var(--panel); border: 1px solid var(--line); color: #dfe3ee;
+  padding: 9px 12px 10px; border-radius: 12px 12px 12px 4px; font-size: 13px; line-height: 1.62;
+}
+.a-tag {
+  display: inline-block; margin-bottom: 5px; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; line-height: 1.55; border: 1px solid transparent; user-select: none;
+}
+.a-tag.search { color: #8fc7ff; background: rgba(96, 165, 250, 0.1); border-color: rgba(96, 165, 250, 0.28); }
+.a-tag.chat { color: #c9c1ff; background: rgba(157, 140, 255, 0.1); border-color: rgba(157, 140, 255, 0.3); }
+.a-tag.clarify { color: #f4c553; background: rgba(251, 191, 36, 0.1); border-color: rgba(251, 191, 36, 0.28); }
+.a-text { word-break: break-word; }
+.a-text :deep(.ln) { margin: 0 0 3px; }
+.a-text :deep(.ln:last-child), .a-text :deep(.li:last-child) { margin-bottom: 0; }
+.a-text :deep(.li) { display: flex; gap: 6px; margin: 0 0 3px; }
+.a-text :deep(.li-dot) { flex: none; color: #8b78ff; }
+.a-text :deep(strong) { color: #f2f4fb; font-weight: 600; }
+.a-text :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
+  padding: 1px 4px; border-radius: 4px; background: #1a1e2b; color: #c9c1ff;
+}
+.a-sources { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--line); }
+.a-src {
+  display: flex; align-items: center; gap: 7px; padding: 3px 6px; margin: 0 -4px; border-radius: 6px;
+  text-decoration: none; font-size: 11.5px; color: var(--sub); transition: 0.14s; min-width: 0;
+}
+.a-src:hover { background: #1a1e2b; color: var(--text); }
+.a-src-site { flex: none; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9d8cff; font-size: 11px; }
+.a-src-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistant-bubble.thinking { display: flex; align-items: center; gap: 8px; padding: 10px 13px; color: var(--sub); font-size: 12.5px; }
+.dots { display: inline-flex; gap: 3px; }
+.dots i { width: 5px; height: 5px; border-radius: 50%; background: #8b78ff; animation: dotPulse 1.2s infinite ease-in-out; }
+.dots i:nth-child(2) { animation-delay: 0.18s; }
+.dots i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes dotPulse { 0%, 80%, 100% { opacity: 0.25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
 
 .composer-wrap { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); background: linear-gradient(180deg, rgba(15, 17, 23, 0), var(--bg-soft) 28%); }
 .err-banner {

@@ -1,7 +1,8 @@
 /**
  * 前端状态：全部由真实后端驱动（/api + SSE）。
- * - sendMessage → POST /api/projects/{id}/messages（首次先建项目）
- * - EventSource 订阅 /api/projects/{id}/stream，事件到达即更新 Working Process / Plan 卡片 / 版本
+ * - sendMessage → POST /api/projects/{id}/messages（首次先建项目），后端先做意图识别：
+ *   build → 走 Mike 规划 → 审批 → Alex 生成；chat / search / clarify → 直接回一条 assistant 消息
+ * - EventSource 订阅 /api/projects/{id}/stream，事件到达即更新助手回复 / Working Process / Plan 卡片 / 版本
  * - 预览 iframe 指向 /preview/{project}/{version}/index.html，页面 onerror 经 postMessage 上报 → POST /runtime-errors 触发真实修复
  */
 import { reactive, computed } from 'vue'
@@ -51,6 +52,8 @@ export const state = reactive({
   versions: [],
   activeVersionId: null,
   running: false,
+  thinking: false, // 已发出消息、等待回复/路由结果（chat/search/clarify 或 build 的规划阶段）
+  thinkStage: '', // routing | planning | chat | search | clarify
   mobileTab: 'chat',
   connected: false,
   booted: false,
@@ -60,6 +63,8 @@ export const state = reactive({
 export const activeVersion = computed(
   () => state.versions.find((v) => v.id === state.activeVersionId) || null,
 )
+
+export const busy = computed(() => state.running || state.thinking)
 
 /* ---------------- 基础设施 ---------------- */
 
@@ -160,6 +165,20 @@ function mapStep(s) {
   })
 }
 
+/** 对话型回复（chat / search / clarify）的视图模型 */
+function toAssistantItem(m) {
+  const meta = m.meta || {}
+  return {
+    id: m.id,
+    kind: 'assistant',
+    text: m.content || '',
+    intent: meta.intent || '',
+    reason: meta.reason || '',
+    sources: Array.isArray(meta.sources) ? meta.sources.filter((s) => s && s.url) : [],
+    queries: Array.isArray(meta.queries) ? meta.queries : [],
+  }
+}
+
 function ensureRun(runId, init = {}) {
   let run = state.items.find((i) => i.kind === 'run' && i.id === runId)
   if (run) return run
@@ -193,13 +212,43 @@ function applyEvent(ev) {
   switch (ev.type) {
     case 'message.created': {
       const m = p.message
-      if (!m || m.role !== 'user') break
-      if (state.items.some((i) => i.kind === 'user' && i.id === m.id)) break
-      state.items.push({ id: m.id, kind: 'user', text: m.content })
+      if (!m) break
+      if (m.role === 'user') {
+        if (state.items.some((i) => i.kind === 'user' && i.id === m.id)) break
+        state.items.push({ id: m.id, kind: 'user', text: m.content })
+      } else if (m.role === 'assistant') {
+        state.thinking = false
+        state.thinkStage = ''
+        if (state.items.some((i) => i.kind === 'assistant' && i.id === m.id)) break
+        state.items.push(toAssistantItem(m))
+      }
+      break
+    }
+    case 'turn.started':
+      state.thinking = true
+      state.thinkStage = p.stage || 'routing'
+      break
+    case 'turn.stage':
+      state.thinking = true
+      if (p.stage) state.thinkStage = p.stage
+      break
+    case 'route.decided':
+      // build：继续等待 run.created（仍在规划）；其余意图等待 assistant 消息
+      state.thinkStage = p.intent === 'build' ? 'planning' : p.intent || state.thinkStage
+      break
+    case 'message.failed': {
+      state.thinking = false
+      state.thinkStage = ''
+      // SSE 重连会回放历史事件：只对近期的失败弹提示，避免刷新页面后被旧错误刷屏
+      const ts = ev.created_at ? new Date(ev.created_at).getTime() : 0
+      if (!ts || Date.now() - ts < 120000) state.error = `处理失败：${p.error || '未知错误'}`
       break
     }
     case 'run.created':
+      state.thinking = false
+      state.thinkStage = ''
       ensureRun(ev.run_id, { phase: 'planning', status: 'queued' })
+      refreshRunning()
       break
     case 'run.status':
       onRunStatus(ev.run_id, p)
@@ -354,10 +403,12 @@ async function loadProject(pid) {
     runById[r.id] = run
   }
 
-  // 按消息时间线重组：用户气泡 + 携带 Plan 的 run 卡片
+  // 按消息时间线重组：用户气泡 + 助手回复 + 携带 Plan 的 run 卡片
   for (const m of proj.messages || []) {
     if (m.role === 'user') {
       state.items.push({ id: m.id, kind: 'user', text: m.content })
+    } else if (m.role === 'assistant') {
+      state.items.push(toAssistantItem(m))
     } else if (m.role === 'card' && m.meta && m.meta.type === 'plan' && runById[m.meta.run_id]) {
       const run = runById[m.meta.run_id]
       const plan = m.meta.plan || {}
@@ -385,20 +436,23 @@ export function newProject() {
   state.versions = []
   state.activeVersionId = null
   state.running = false
+  state.thinking = false
+  state.thinkStage = ''
   state.mobileTab = 'chat'
   state.error = ''
 }
 
 export async function sendMessage(rawText) {
   const text = (rawText || '').trim()
-  if (!text || state.running) return
+  if (!text || state.running || state.thinking) return
   state.error = ''
   if (state.view === 'welcome') {
     state.view = 'workspace'
     state.project = { id: null, name: deriveName(text) }
   }
   state.mobileTab = 'chat'
-  state.running = true
+  state.thinking = true
+  state.thinkStage = 'routing'
   try {
     if (!state.project?.id) {
       const proj = await api('/projects', { method: 'POST', body: { name: deriveName(text) } })
@@ -406,10 +460,11 @@ export async function sendMessage(rawText) {
       persistProject(proj.id)
       openStream(proj.id)
     }
-    const res = await api(`/projects/${state.project.id}/messages`, { method: 'POST', body: { content: text } })
-    ensureRun(res.run_id, { phase: 'planning', status: 'queued', intent: state.versions.length ? 'modify' : 'create' })
+    // 后端先落库并做意图识别：run.created / message.created(assistant) / message.failed 经 SSE 回来再更新视图
+    await api(`/projects/${state.project.id}/messages`, { method: 'POST', body: { content: text } })
   } catch (err) {
-    state.running = false
+    state.thinking = false
+    state.thinkStage = ''
     state.error = err.status === 409 ? err.message : `发送失败：${err.message}`
     if (!state.project?.id) {
       state.view = 'welcome'

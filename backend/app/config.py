@@ -26,6 +26,12 @@ class Settings:
     alex_timeout_s: float = 180.0
     alex_max_tokens: int = 8192
     repair_max_rounds: int = 1
+    # 意图路由 / 对话回复 / DeepSeek 联网搜索
+    router_timeout_s: float = 45.0
+    reply_timeout_s: float = 60.0
+    search_timeout_s: float = 60.0
+    search_model: str = "deepseek-flash"
+    search_max_sources: int = 6
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     # PostgreSQL
     pg_host: str = "127.0.0.1"
@@ -55,6 +61,11 @@ def get_settings() -> Settings:
         alex_timeout_s=float(os.getenv("ALEX_TIMEOUT_S", "180")),
         alex_max_tokens=int(os.getenv("ALEX_MAX_TOKENS", "8192")),
         repair_max_rounds=int(os.getenv("REPAIR_MAX_ROUNDS", "1")),
+        router_timeout_s=float(os.getenv("ROUTER_TIMEOUT_S", "45")),
+        reply_timeout_s=float(os.getenv("REPLY_TIMEOUT_S", "60")),
+        search_timeout_s=float(os.getenv("SEARCH_TIMEOUT_S", "60")),
+        search_model=os.getenv("SEARCH_MODEL", "deepseek-flash"),
+        search_max_sources=int(os.getenv("SEARCH_MAX_SOURCES", "6")),
         allowed_origins=tuple(o.strip() for o in origins.split(",") if o.strip()),
         pg_host=os.getenv("POSTGRESQL_HOST", "127.0.0.1"),
         pg_port=int(os.getenv("POSTGRESQL_PORT", "5432")),

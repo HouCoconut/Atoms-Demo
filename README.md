@@ -2,9 +2,9 @@
 
 类 Atoms 的多智能体应用生成系统（ROOT 笔试 Demo）。
 
-> 一句话 → **Mike** 规划并产出 Spec → 人工 Approve → **Alex** 写代码 → **Verifier** 校验（静态检查 + 预览页运行时错误上报，有错则触发 Alex 自动修复 1 轮）→ 预览 → 多轮修改 → 版本回滚 / 导出 ZIP。
+> 一句话 → **意图路由（Router）** 判断你要做什么：想生成/修改页面 → **Mike** 规划并产出 Spec → 人工 Approve → **Alex** 写代码 → **Verifier** 校验（静态检查 + 预览页运行时错误上报，有错则触发 Alex 自动修复 1 轮）→ 预览 → 多轮修改 → 版本回滚 / 导出 ZIP；咨询问题 → 直接如实回答；要查实时信息 → **DeepSeek 联网搜索**并附来源；意图不明确 → 反问澄清。
 
-前后端已全链路接入真实环境：**DeepSeek**（Mike / Alex）、**PostgreSQL**（项目、消息、run、步骤、事件、版本）、**Redis**（事件 Pub/Sub 与项目锁），前端不再包含 Mock 引擎或示例模板。
+前后端已全链路接入真实环境：**DeepSeek**（Router / Mike / Alex / 对话回复 / `deepseek_web_search` 联网搜索）、**PostgreSQL**（项目、消息、run、步骤、事件、版本）、**Redis**（事件 Pub/Sub、项目锁与轮次锁），前端不再包含 Mock 引擎或示例模板。
 
 ## 目录
 
@@ -15,8 +15,9 @@ frontend/                   Vue 3 + Vite 工作台（真实 /api + SSE 驱动）
 backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/main.py               lifespan 初始化 PG（建表）+ Redis；CORS；/health
   app/api.py                /api 路由 + /preview 静态产物路由（注入运行时错误上报脚本）
-  app/agents/               mike.py（规划）、alex.py（工程）、prompts.py
+  app/agents/               mike.py（规划）、alex.py（工程）、router.py（意图路由）、responder.py（对话/澄清/联网搜索）、prompts.py
   app/services/runs.py      run 编排 / 状态机 / 事件 / 版本
+  app/services/turns.py     消息轮次：落库 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
   app/services/verifier.py  Verifier 确定性静态校验
   app/db.py, cache.py, config.py, schemas.py
   app/sql/schema.sql        projects / messages / runs / steps / events / versions
@@ -52,6 +53,11 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 ## 已实现的能力（全部走真实后端）
 
 - **欢迎页**：提示词输入 + 3 个预设（待办 / SaaS 落地页 / 个人作品集）；发送即创建项目并进入三栏工作台
+- **意图识别与分流（四分类）**：每条用户消息先经 Router 判断，结果以 `route.decided` 事件推送，前端在回复气泡上标注类型：
+  - `build`：生成或修改页面 → 进入下方 Mike → 审批 → Alex 流程（已有版本时描述改动也归为 build）
+  - `chat`：建站 / 产品 / 技术咨询 → 模型如实回答（不确定就明说），纯文本 ≤180 字
+  - `search`：新闻、价格、行情等实时信息 → 调用 DeepSeek 服务端联网搜索工具 `deepseek_web_search`（非思考模式），回答下方附来源列表（站点 + 标题，可点击）
+  - `clarify`：消息含糊或缺关键信息 → 反问一句并给出 2–3 个选项让用户补充；同一会话里聊天、搜索、建站可自由切换
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
 - **Verifier 校验**：确定性静态检查（HTML 结构、script/style 配对、受限存储 API、外部资源）；预览 iframe 注入脚本捕获 `error` 与 `unhandledrejection`，经 `postMessage` 上报后端
@@ -66,14 +72,17 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 
 | SSE 事件 | 前端表现 |
 | --- | --- |
-| `message.created` | 用户气泡 |
+| `message.created` | `role=user` → 用户气泡；`role=assistant` → 助手回复气泡（含意图标签、联网搜索的来源列表） |
+| `turn.started` / `turn.stage` | 助手侧「正在理解你的意图… / 正在思考… / 正在联网搜索… / 正在整理回复…」占位气泡 |
+| `route.decided` | 意图判定结果（`build / chat / search / clarify`、理由、检索词），决定后续是出运行卡片还是直接回复 |
+| `message.failed` | 路由或回复失败 → 顶部错误条（重连回放时只提示 2 分钟内的失败） |
 | `run.created` / `run.status` | 运行卡片阶段（规划中 / 等待批准 / 生成中 / 校验中 / 自动修复中 / 已完成 / 已停止 / 失败）与 tokens |
 | `step.started` / `step.finished` | Working Process 步骤（含耗时、可展开明细） |
 | `card.plan` | Plan + Spec 卡片与 Approve / Decline |
 | `card.version` | 版本卡片、预览切换、代码面板、版本列表 |
 | `verify.result` | 错误日志框（修复期间展示）与步骤明细 |
 
-- 发送：`POST /api/projects` → `POST /api/projects/{id}/messages`；审批/停止：`POST /api/runs/{id}/approve|decline|cancel`
+- 发送：`POST /api/projects` → `POST /api/projects/{id}/messages`（后端先路由：build 才创建 run，其余意图直接回一条 assistant 消息）；审批/停止：`POST /api/runs/{id}/approve|decline|cancel`
 - 预览错误：iframe 内脚本 `parent.postMessage({source:'atoms-preview', type:'runtime-error', payload})` → 前端 `POST /api/runs/{id}/runtime-errors`
 - 导出：`GET /api/versions/{id}/download`；回滚：`POST /api/projects/{id}/rollback`
 
@@ -83,7 +92,11 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Redis 只做实时分发**：事件先 `INSERT INTO events` 拿到自增 `id`，再 `PUBLISH atoms:events:{project_id}`；SSE 连接「先订阅 → 回放 PG 中 `id > Last-Event-ID` 的历史 → 再消费实时事件并按 id 去重」，断线重连不丢事件，多实例任一节点都能推送
 - **Run 状态机**：`queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded`；旁路终态 `declined / failed / cancelled`；修复轮数记录在 `runs.repair_rounds`（上限 `REPAIR_MAX_ROUNDS=1`）
 - **版本不可变**：`versions(id, project_id, number, label, summary, files JSONB, run_id, parent_version_id)`；回滚只改 `projects.active_version_id`
-- **事件类型**：`message.created`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
+- **事件类型**：`message.created`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
+- **消息轮次（turns）**：`POST /messages` 先落库 user 消息并占轮次锁（`atoms:turn:project:{id}`，与生成锁 `atoms:lock:project:{id}` 分离），返回 `{turn_id, message_id, status:"routing"}`；后台 `execute_turn` 调 Router：
+  - `build` → 以同一 `message_id` 创建 run（`runs.trigger_message_id`），后续完全复用 Mike → 审批 → Alex 流程
+  - `chat / search / clarify` → 不建 run、不占生成锁，回复写入 `messages(role='assistant', meta={intent, reason, queries, sources, reply_meta, route_meta, tokens})` 并推 `message.created`
+  - 任何一步失败 → `message.failed`（含原因）；同一项目已有活跃 run 或上一轮尚未结束时返回 409
 
 ### API 一览
 
@@ -92,7 +105,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | GET | `/health` | PG / Redis / 模型配置状态 |
 | POST | `/api/projects` | 创建项目 `{name}` |
 | GET | `/api/projects` / `/{id}` | 列表；详情（messages、runs 含 steps、versions 含 html） |
-| POST | `/api/projects/{id}/messages` | `{content}` → 202 `{run_id, message_id, status}`；后台执行 Mike；同项目并发 409 |
+| POST | `/api/projects/{id}/messages` | `{content}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做意图路由：build 创建 run 并规划，chat/search/clarify 直接回复；同项目并发 / 已有活跃 run → 409 |
 | GET | `/api/projects/{id}/stream?after=` | SSE：`id:` + `data:`(JSON)；支持 `Last-Event-ID` / `?after=` 续传 |
 | GET | `/api/projects/{id}/events?after=&limit=` | 事件回放（非 SSE） |
 | POST | `/api/projects/{id}/rollback` | `{version_id}` 切换当前版本 |
@@ -105,13 +118,16 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 
 ### Agent 说明
 
+- **Router（意图路由）**：`deepagents + deepseek-flash + ToolStrategy(RouteDecision)` 输出 `{intent, reason, queries[]}`；输入附带当前日期（北京时间）、项目是否有版本、最近 4 条对话；只会给 search 意图生成 1–3 个检索词，规则强调「看用户想要什么结果而不是字面有没有『做/写』」「拿不准优先 clarify」
+- **Responder（对话 / 澄清 / 搜索）**：`chat_reply` / `clarify_reply` 用 `ChatDeepSeek` 直接生成（system prompt 约束简洁、如实、不编造 Markdown 标题）；`web_search_reply` 直接 `POST {DEEPSEEK_BASE_URL}/chat/completions`，带 `tools:[{"type":"deepseek_web_search"}]` 与 `thinking:{"type":"disabled"}`（非思考模式，约 2–5s），从响应 `server_tool_calls[].calls[].sources` 与 `annotations[].url_citation` 汇总来源（去重、上限 `SEARCH_MAX_SOURCES=6`）；服务端工具不计费，仅计 token
 - **Mike（Team Leader）**：`deepseek-flash`、`reasoning_effort=low`、`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 重试 1 次
 - **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`、`max_tokens=8192`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明
 - **Verifier（确定性步骤，非 LLM）**：静态检查见 `services/verifier.py`；运行时错误由预览页上报
-- 模型、超时、修复轮数均可在 `backend/.env` 调整（见 `.env.example`）
+- 模型、超时、修复轮数、搜索来源数均可在 `backend/.env` 调整（见 `.env.example` 的 `ROUTER_* / REPLY_* / SEARCH_*`）
 
 ## 已知边界与后续优先级
 
 - 生成产物限定单文件 `index.html`（无多页路由 / 构建步骤），多文件与框架工程化是后续演进方向
 - 运行时校验依赖预览页上报（用户打开预览才触发），无头浏览器端到端校验（Playwright）列为 P1
+- chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
 - 尚未做登录与多租户隔离；高并发演进（执行面独立 Worker、Redis Streams、对象存储、沙箱池）见 `docs/architecture-design.md` 与 `docs/mvp-scope.md`
