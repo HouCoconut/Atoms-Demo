@@ -102,14 +102,6 @@ function openNew() {
           </div>
         </div>
         <div class="empty-title">生成的应用会出现在这里</div>
-        <p class="empty-sub">批准 Mike 的计划后，Alex 会写好页面并自动加载预览；后续每次修改都会生成新版本。</p>
-        <div class="empty-steps">
-          <span><i class="av mike">M</i>Mike 拆解计划</span>
-          <b>→</b>
-          <span><i class="av alex">A</i>Alex 编写代码</span>
-          <b>→</b>
-          <span><i class="av verifier">V</i>Verifier 校验</span>
-        </div>
       </div>
     </div>
   </section>
@@ -196,15 +188,7 @@ iframe { flex: 1; width: 100%; border: none; background: #fff; min-height: 0; }
 .ev-line.w70 { width: 70%; }
 .ev-blocks { display: flex; gap: 6px; margin-top: 6px; }
 .ev-blocks span { flex: 1; height: 34px; border-radius: 6px; background: #1b2030; border: 1px solid var(--line); }
-.empty-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
-.empty-sub { font-size: 12.5px; color: var(--sub); line-height: 1.7; margin: 0 0 18px; }
-.empty-steps { display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap; font-size: 11.5px; color: var(--sub); }
-.empty-steps span { display: inline-flex; align-items: center; gap: 5px; background: var(--panel); border: 1px solid var(--line); padding: 5px 8px; border-radius: 8px; }
-.empty-steps b { color: #414a5e; font-weight: 400; }
-.av { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font-style: normal; font-size: 8.5px; font-weight: 700; color: #0b0c10; }
-.av.mike { background: linear-gradient(135deg, #c9bfff, #8b78ff); }
-.av.alex { background: linear-gradient(135deg, #9ef0be, #3ecf84); }
-.av.verifier { background: linear-gradient(135deg, #ffd98a, #f0a726); }
+.empty-title { font-size: 14px; font-weight: 600; }
 
 @media (max-width: 1180px) {
   .ver-select { display: none; }
