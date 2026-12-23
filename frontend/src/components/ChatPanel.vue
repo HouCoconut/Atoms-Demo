@@ -511,6 +511,6 @@ textarea::placeholder { color: #5b6376; }
 .send-btn svg { width: 15px; height: 15px; }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
 .send-btn:disabled { background: var(--panel-3); color: #4d5568; cursor: not-allowed; }
-.send-btn.stop { background: var(--red-soft); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.38); }
-.send-btn.stop:hover { filter: brightness(1.12); background: rgba(248, 113, 113, 0.2); }
+.send-btn.stop { background: rgba(157, 140, 255, 0.16); color: #c9c1ff; border: 1px solid rgba(157, 140, 255, 0.42); }
+.send-btn.stop:hover { filter: brightness(1.12); background: rgba(157, 140, 255, 0.26); }
 </style>
