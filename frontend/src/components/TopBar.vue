@@ -66,7 +66,7 @@ function startSideDrag(e) {
         <span class="brand-name">Atoms</span>
       </button>
       <button class="side-toggle" type="button" title="折叠侧栏" aria-label="折叠侧栏" @click="toggleSidebar()">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12v9H2zM6 3.5v9" /></svg>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="12" height="9" rx="2.6" /><path d="M6 3.5v9" /></svg>
       </button>
     </div>
 
@@ -147,7 +147,7 @@ function startSideDrag(e) {
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
 .side-toggle {
   flex: none; width: 28px; height: 28px; display: grid; place-items: center; padding: 0;
-  border: none; border-radius: 7px; background: transparent; color: var(--dim); transition: 0.14s;
+  border: none; border-radius: 8px; background: transparent; color: var(--dim); transition: 0.14s;
 }
 .side-toggle:hover { background: #1a1e2b; color: var(--text); }
 .side-toggle svg { width: 18px; height: 18px; }
