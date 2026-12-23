@@ -1,0 +1,8 @@
+# Atoms-Demo backend — FastAPI + LangChain / LangGraph / deepagents
+fastapi>=0.162,<1
+uvicorn[standard]>=0.54,<1
+langchain>=1.7,<2
+langgraph>=1.3,<2
+deepagents>=0.7.53,<1
+langchain-deepseek>=1.2,<2
+python-dotenv>=1.2,<2

@@ -13,7 +13,14 @@ frontend/.shots/
 # env & secrets
 .env
 .env.*
+!.env.example
 backend/config/secret.yml
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
 
 # os / editor
 .DS_Store

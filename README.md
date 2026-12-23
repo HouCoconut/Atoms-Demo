@@ -40,3 +40,36 @@ npm run build      # 产物在 frontend/dist
 `frontend/src/store.js` 中的 `sendMessage / approveRun / declineRun / stopRun / simulateIncident`
 将替换为对 `POST /api/projects/{id}/messages`、`GET /api/projects/{id}/stream`(SSE) 等接口的调用；
 `activeVersion.html` 改由 `/preview/{project}/{version}/` 提供（iframe 改为 `src`）。
+
+## 后端（FastAPI + deepagents + LangChain + LangGraph）
+
+```
+backend/
+  app/
+    main.py               FastAPI 入口（CORS、/health、/api/agents/mike/plan）
+    config.py             读取 backend/.env
+    schemas.py            Mike 的结构化输出契约（Plan + Spec）与 API 模型
+    agents/
+      prompts.py          Mike 的 system prompt
+      mike.py             主 Agent：deepagents.create_deep_agent + ChatDeepSeek + ToolStrategy
+  scripts/test_mike.py    CLI 冒烟
+  requirements.txt
+  .env.example            复制为 .env 填 DEEPSEEK_API_KEY
+```
+
+启动：
+
+```bash
+cd backend
+pip install -r requirements.txt
+cp .env.example .env        # 填 DEEPSEEK_API_KEY
+python -m uvicorn app.main:app --reload --port 8000
+# 冒烟：python scripts/test_mike.py "做一个极简待办应用..."
+```
+
+当前主 Agent（Mike）：输入用户需求（可带 `project_name / current_files / current_spec / history` 用于修改场景），
+输出 `{ plan: { intent, title, plan[], spec{summary, sections, features, style, acceptance} }, meta{model, elapsed_ms, input_tokens, output_tokens, tool_calls} }`。
+
+- 模型：`deepseek-flash`（`MIKE_MODEL` 可切 `deepseek-v4-pro`），`reasoning_effort=low` 控延迟（默认 high 会明显变慢）
+- 结构化输出：`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 最多重试 1 次
+- 待接入：`Alex` 工程 Agent、`Verifier` 校验步骤、项目/运行/事件/版本持久化与 SSE
