@@ -1,0 +1,23 @@
+[Unit]
+Description=Atoms-Demo backend (FastAPI + SSE)
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=atoms
+Group=atoms
+WorkingDirectory=/opt/atoms/backend
+Environment=PYTHONUNBUFFERED=1
+# 1.8G 小内存机器：限制 glibc 内存 arena，避免虚拟内存/常驻偏高
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/opt/atoms/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=3
+TimeoutStopSec=25
+# 用 SIGINT 优雅退出：触发 lifespan finally → 注销实例心跳、释放锁
+KillSignal=SIGINT
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

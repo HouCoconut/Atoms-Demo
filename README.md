@@ -25,8 +25,12 @@ backend/                    FastAPI + deepagents + LangChain + LangGraph
   scripts/                  test_mike.py、test_alex.py、e2e_smoke.py
 docs/
   business-requirements.md  业务需求与用户任务
-  mvp-scope.md              V1 功能范围（Agent 决策、状态机、数据模型、时间预算）
+  mvp-scope.md              V1 功能范围（Agent 决策、状态机、数据模型）
   architecture-design.md    扩展性与高并发架构设计（演进用）
+deploy/
+  DEPLOY.md                 单机部署步骤（nginx + systemd + PG/Redis 调参 + certbot）
+  atoms.service             systemd 单元
+  nginx-atoms.conf          nginx 站点配置（静态前端 + /api /preview /health 反代）
 ```
 
 ## 本地启动
@@ -50,6 +54,16 @@ python scripts/test_mike.py "做一个极简待办应用"
 python scripts/test_alex.py create
 python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自修复→修改→回滚→取消；意图路由与位置确认卡片
 ```
+
+## 线上部署
+
+线上地址：<https://atoms.stargaze.com.cn>（nginx + uvicorn 单进程 + 本机 PostgreSQL / Redis，2 核 2G 机器加 2G swap 即可跑）。
+
+完整步骤、PG/Redis 内存调参、systemd 与 nginx 配置见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)。要点：
+
+- 前端本地 `npm run build`，把 `backend/app` + `frontend/dist` 打包上传，服务器不需要访问 GitHub
+- nginx 对 `/api/` 必须 `proxy_buffering off` 且长超时，否则 SSE 事件会被缓冲、长连接被切断
+- 后端单 worker；重启（`systemctl restart atoms`）时 `KillSignal=SIGINT` 触发优雅退出，重启后按 Redis 实例心跳/run 归属恢复被中断的 run
 
 ## 已实现的能力（全部走真实后端）
 
