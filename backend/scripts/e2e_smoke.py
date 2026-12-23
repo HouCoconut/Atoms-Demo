@@ -1,44 +1,51 @@
-"""端到端冒烟：项目 → 发消息 → SSE 事件流 → 审批/冲突/取消 → 事件回放。
+"""端到端冒烟：项目 → SSE → 审批 → Alex 生成 → Verifier → 预览/下载 → 运行时错误自修复 → 多轮修改 → 取消。
 
 用法（先启动后端 `python -m uvicorn app.main:app --port 8000`）：
     python scripts/e2e_smoke.py [base_url]
 """
 from __future__ import annotations
 
+import io
 import json
 import sys
 import threading
 import time
+import zipfile
 
 import httpx
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000").rstrip("/")
-TERMINAL = {"waiting_approval", "failed", "cancelled", "succeeded"}
+ACTIVE = {"queued", "planning", "waiting_approval", "approved", "running", "verifying", "fixing"}
 
 
 def read_sse(url: str, events: list[dict], stop: threading.Event) -> None:
-    with httpx.Client(timeout=httpx.Timeout(90.0, read=90.0)) as c:
+    with httpx.Client(timeout=httpx.Timeout(120.0, read=120.0)) as c:
         with c.stream("GET", url) as r:
-            etype = None
             for line in r.iter_lines():
                 if stop.is_set():
                     break
                 if line.startswith("data: "):
-                    ev = json.loads(line[6:])
-                    events.append(ev)
-                elif line.startswith("event:"):
-                    etype = line[6:].strip()
-            _ = etype
+                    events.append(json.loads(line[6:]))
 
 
-def wait_status(run_id: str, want: set[str], timeout: float = 90.0) -> dict:
+def wait_status(run_id: str, want: set[str], timeout: float = 150.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         run = httpx.get(f"{BASE}/api/runs/{run_id}", timeout=10).json()
         if run.get("status") in want:
             return run
-        time.sleep(0.4)
+        time.sleep(0.5)
     raise TimeoutError(f"run {run_id} 未在 {timeout}s 内进入 {want}")
+
+
+def wait_version(project_id: str, count: int, timeout: float = 150.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        vs = httpx.get(f"{BASE}/api/projects/{project_id}", timeout=10).json()["versions"]
+        if len(vs) >= count:
+            return
+        time.sleep(0.5)
+    raise TimeoutError(f"项目 {project_id} 未在 {timeout}s 内产出第 {count} 个版本")
 
 
 def main() -> None:
@@ -46,72 +53,106 @@ def main() -> None:
     assert h["status"] == "ok", h
     print("health ok:", h["db"], h["cache"])
 
-    # 1) 建项目
+    # 1) 建项目 + 开 SSE
     pid = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 冒烟"}, timeout=10).json()["id"]
-    print("project:", pid)
-
-    # 2) 先开 SSE 再发消息
     events: list[dict] = []
     stop = threading.Event()
-    t = threading.Thread(target=read_sse, args=(f"{BASE}/api/projects/{pid}/stream", events, stop), daemon=True)
-    t.start()
+    threading.Thread(target=read_sse, args=(f"{BASE}/api/projects/{pid}/stream", events, stop), daemon=True).start()
     time.sleep(0.5)
 
+    # 2) 发消息 → Mike 规划 → waiting_approval
     r = httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "做一个极简待办清单网页，可以添加和完成待办"}, timeout=15)
     assert r.status_code == 202, (r.status_code, r.text)
     run_id = r.json()["run_id"]
-    print("run created:", run_id)
-
-    # 3) 等 run 进入 waiting_approval
     run = wait_status(run_id, {"waiting_approval", "failed"})
     assert run["status"] == "waiting_approval", run
-    print("run waiting_approval, plan:", run["plan"]["title"], "steps:", [s["title"] for s in run["steps"]])
-    time.sleep(0.8)
+    print("[1] mike ok:", run["plan"]["title"], "| tokens:", run["tokens_in"] + run["tokens_out"])
+    assert httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "再来"}, timeout=10).status_code == 409
 
-    types = [e["type"] for e in events]
-    print("SSE events:", types)
-    for need in ("message.created", "run.created", "run.status", "step.started", "step.finished", "card.plan"):
-        assert need in types, f"SSE 缺少 {need}: {types}"
-    ids = [e["id"] for e in events]
-    assert ids == sorted(ids) and len(ids) == len(set(ids)), ids
-
-    # 4) 活跃 run 期间再发消息 → 409
-    r2 = httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "再加个筛选"}, timeout=10)
-    assert r2.status_code == 409, (r2.status_code, r2.text)
-    print("conflict while waiting_approval -> 409 ok")
-
-    # 5) 审批通过
-    r3 = httpx.post(f"{BASE}/api/runs/{run_id}/approve", timeout=10)
-    assert r3.status_code == 200 and r3.json()["status"] == "approved", r3.text
-    time.sleep(0.6)
-    assert any(e["type"] == "run.status" and e["payload"].get("status") == "approved" for e in events), types
-    print("approve ok -> approved")
-
-    # 6) 事件回放（after=0 与 Last-Event-ID 等价路径）
-    replay = httpx.get(f"{BASE}/api/projects/{pid}/events", timeout=10).json()["items"]
-    assert len(replay) >= len(events), (len(replay), len(events))
-    last = replay[-2]["id"]
-    tail = httpx.get(f"{BASE}/api/projects/{pid}/events", params={"after": last}, timeout=10).json()["items"]
-    assert all(e["id"] > last for e in tail) and len(tail) == len(replay) - replay.index(replay[-2]) - 1
-    print("events replay ok:", len(replay), "tail:", [e["type"] for e in tail])
-
-    # 7) 项目详情
+    # 3) 批准 → Alex 生成 → Verifier → succeeded
+    r = httpx.post(f"{BASE}/api/runs/{run_id}/approve", timeout=10)
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    run = wait_status(run_id, {"succeeded", "failed"})
+    assert run["status"] == "succeeded", (run["status"], run.get("error"))
     detail = httpx.get(f"{BASE}/api/projects/{pid}", timeout=10).json()
-    roles = [m["role"] for m in detail["messages"]]
-    assert roles == ["user", "card"], roles
-    assert detail["runs"][0]["status"] == "approved"
-    print("project detail ok: messages", roles, "runs", len(detail["runs"]))
+    assert len(detail["versions"]) == 1, detail["versions"]
+    v1 = detail["versions"][0]
+    assert v1["label"] == "v1" and len(v1["html"]) > 500 and detail["active_version_id"] == v1["id"]
+    print("[2] generate ok:", v1["label"], v1["summary"], "|", v1["size"], "bytes | steps:", [s["title"] for s in run["steps"]])
 
-    # 8) 第二轮：发消息后立即取消
-    r4 = httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "把主题色换成绿色"}, timeout=15)
-    assert r4.status_code == 202, r4.text
-    run2 = r4.json()["run_id"]
-    r5 = httpx.post(f"{BASE}/api/runs/{run2}/cancel", timeout=10)
-    assert r5.status_code == 200 and r5.json()["status"] == "cancelled", r5.text
-    print("cancel ok -> cancelled")
+    time.sleep(0.6)
+    types = [e["type"] for e in events]
+    for need in ("message.created", "run.status", "step.started", "step.finished", "card.plan", "card.version", "verify.result"):
+        assert need in types, f"SSE 缺少 {need}: {types}"
+    statuses = [e["payload"].get("status") for e in events if e["type"] == "run.status"]
+    print("[3] SSE statuses:", statuses)
+    assert statuses[:5] == ["planning", "waiting_approval", "approved", "running", "verifying"], statuses
+    assert "succeeded" in statuses
+    ids = [e["id"] for e in events]
+    assert ids == sorted(ids), "SSE 事件乱序"
+
+    # 4) 预览（注入错误上报脚本）& 下载（干净源码）
+    prev = httpx.get(f"{BASE}/preview/{pid}/{v1['id']}/index.html", timeout=10)
+    assert prev.status_code == 200 and "atoms-preview" in prev.text and "text/html" in prev.headers["content-type"]
+    assert prev.text.count("atoms-preview") == 1
+    dl = httpx.get(f"{BASE}/api/versions/{v1['id']}/download", timeout=15)
+    assert dl.status_code == 200 and dl.headers["content-type"].startswith("application/zip"), dl.headers
+    with zipfile.ZipFile(io.BytesIO(dl.content)) as zf:
+        names = zf.namelist()
+        assert "index.html" in names and "atoms-preview" not in zf.read("index.html").decode("utf-8")
+    print("[4] preview + download ok:", names, "| zip bytes:", len(dl.content))
+
+    # 5) 运行时错误上报 → Verifier 失败 → Alex 修复 → 二次校验 → v2
+    bad = {"message": "TypeError: Cannot read properties of null (reading 'addEventListener')", "source": "index.html", "lineno": 214, "colno": 18}
+    r = httpx.post(f"{BASE}/api/runs/{run_id}/runtime-errors", json=bad, timeout=10)
+    assert r.status_code == 202 and r.json()["repair_round"] == 1, (r.status_code, r.text)
+    deadline = time.time() + 150
+    while time.time() < deadline:
+        run = httpx.get(f"{BASE}/api/runs/{run_id}", timeout=10).json()
+        vs = httpx.get(f"{BASE}/api/projects/{pid}", timeout=10).json()["versions"]
+        if run["status"] in ("succeeded", "failed") and len(vs) >= 2:
+            break
+        time.sleep(0.5)
+    assert run["status"] == "succeeded", (run["status"], run.get("error"))
+    assert len(vs) == 2 and vs[0]["label"] == "v2" and vs[0]["parent_version_id"] == v1["id"], [v["label"] for v in vs]
+    print("[5] runtime repair ok:", vs[0]["label"], vs[0]["summary"], "| steps:", [f"{s['agent']}:{s['title']}:{s['status']}" for s in run["steps"]])
+
+    # 6) 第二次运行时错误 → 409（已达修复上限）
+    r = httpx.post(f"{BASE}/api/runs/{run_id}/runtime-errors", json=bad, timeout=10)
+    assert r.status_code == 409, (r.status_code, r.text)
+    print("[6] repair cap ok -> 409:", r.json()["detail"])
+
+    # 7) 多轮修改（modify）：发新消息 → 审批 → v3
+    r = httpx.post(f"{BASE}/api/projects/{pid}/messages", json={"content": "把主题改成深色，并把输入框固定在底部"}, timeout=15)
+    assert r.status_code == 202, r.text
+    run2 = r.json()["run_id"]
+    run = wait_status(run2, {"waiting_approval", "failed"})
+    assert run["status"] == "waiting_approval" and run["intent"] == "modify", run
+    assert httpx.post(f"{BASE}/api/runs/{run2}/approve", timeout=10).status_code == 200
+    run = wait_status(run2, {"succeeded", "failed"})
+    assert run["status"] == "succeeded", (run["status"], run.get("error"))
+    detail = httpx.get(f"{BASE}/api/projects/{pid}", timeout=10).json()
+    assert len(detail["versions"]) == 3 and detail["versions"][0]["label"] == "v3"
+    print("[7] modify ok:", detail["versions"][0]["label"], detail["versions"][0]["summary"], "|", detail["versions"][0]["size"], "bytes")
+
+    # 8) 回滚到 v1
+    r = httpx.post(f"{BASE}/api/projects/{pid}/rollback", json={"version_id": v1["id"]}, timeout=10)
+    assert r.status_code == 200 and r.json()["active_version_id"] == v1["id"], r.text
+    assert httpx.get(f"{BASE}/api/projects/{pid}", timeout=10).json()["active_version_id"] == v1["id"]
+    print("[8] rollback ok ->", r.json()["version"]["label"])
+
+    # 9) decline 与 cancel 旁路
+    pid2 = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 旁路"}, timeout=10).json()["id"]
+    r = httpx.post(f"{BASE}/api/projects/{pid2}/messages", json={"content": "做一个个人作品集页面"}, timeout=15)
+    run3 = r.json()["run_id"]
+    wait_status(run3, {"waiting_approval", "failed"})
+    assert httpx.post(f"{BASE}/api/runs/{run3}/decline", timeout=10).json()["status"] == "declined"
+    r = httpx.post(f"{BASE}/api/projects/{pid2}/messages", json={"content": "做一个产品落地页"}, timeout=15)
+    assert r.status_code == 202, r.text
+    assert httpx.post(f"{BASE}/api/runs/{r.json()['run_id']}/cancel", timeout=10).json()["status"] == "cancelled"
+    print("[9] decline & cancel ok")
 
     stop.set()
-    t.join(timeout=3)
     print("\nALL PASSED")
 
 

@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import cache, db
-from .api import router
+from .api import preview_router, router
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -39,6 +39,7 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(preview_router)
 
 
 @app.get("/health")
@@ -57,7 +58,7 @@ async def health() -> dict:
         "status": "ok" if pg_ok and redis_ok else "degraded",
         "db": {"postgres": pg_ok},
         "cache": {"redis": redis_ok},
-        "agent": {"mike": {"model": settings.mike_model}},
+        "agent": {"mike": {"model": settings.mike_model}, "alex": {"model": settings.alex_model}},
         "key_configured": bool(settings.deepseek_api_key),
         "errors": errs,
     }

@@ -30,14 +30,17 @@ CREATE TABLE IF NOT EXISTS runs (
   tokens_out INT NOT NULL DEFAULT 0,
   duration_ms INT,
   plan JSONB,
+  repair_rounds INT NOT NULL DEFAULT 0,  -- 已执行的自动修复轮数（上限见 REPAIR_MAX_ROUNDS，默认 1）
   error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   ended_at TIMESTAMPTZ
 );
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS repair_rounds INT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, created_at DESC);
--- 同一项目同一时刻只允许一个活跃 run（数据库层兜底；approved/declined 视为本轮结束）
+-- 同一项目同一时刻只允许一个活跃 run（数据库层兜底；declined 视为本轮结束）
+DROP INDEX IF EXISTS uq_active_run_per_project;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_active_run_per_project ON runs(project_id)
-  WHERE status IN ('queued', 'planning', 'waiting_approval', 'running', 'verifying', 'fixing');
+  WHERE status IN ('queued', 'planning', 'waiting_approval', 'approved', 'running', 'verifying', 'fixing');
 
 CREATE TABLE IF NOT EXISTS steps (
   id UUID PRIMARY KEY,
@@ -69,7 +72,10 @@ CREATE TABLE IF NOT EXISTS versions (
   label TEXT NOT NULL,
   files JSONB NOT NULL DEFAULT '{}'::jsonb,
   summary TEXT NOT NULL DEFAULT '',
+  run_id UUID,                            -- 产出该版本的 run（运行时错误上报按它定位）
   parent_version_id UUID,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (project_id, number)
 );
+ALTER TABLE versions ADD COLUMN IF NOT EXISTS run_id UUID;
+CREATE INDEX IF NOT EXISTS idx_versions_run ON versions(run_id);

@@ -1,4 +1,9 @@
-"""Run 编排（PostgreSQL 持久化 + Redis 事件总线）：当前只接主 Agent Mike。"""
+"""Run 编排（PostgreSQL 持久化 + Redis 事件总线）。
+
+流程：queued → planning（Mike）→ waiting_approval → approved → running（Alex）→ verifying（Verifier）
+      → succeeded | failed；校验/运行出错时 fixing（Alex 自动修复，≤ REPAIR_MAX_ROUNDS 轮）→ verifying。
+旁路终态：declined / cancelled。事件先写 events 表再推 Redis，SSE 据此重放。
+"""
 from __future__ import annotations
 
 import logging
@@ -7,14 +12,18 @@ from typing import Any
 
 import asyncpg
 
+from ..agents.alex import run_alex
 from ..agents.mike import MikeError, run_mike
 from ..cache import acquire_run_lock, publish_event, release_run_lock
+from ..config import get_settings
 from ..db import pool, row_to_dict
-from ..schemas import MikePlanRequest
+from ..schemas import AlexRequest, MikePlanRequest, RuntimeErrorReport
+from .verifier import check_lines, verify_files
 
 log = logging.getLogger("atoms.runs")
 
-ACTIVE_STATUSES = ("queued", "planning", "waiting_approval", "running", "verifying", "fixing")
+ACTIVE_STATUSES = ("queued", "planning", "waiting_approval", "approved", "running", "verifying", "fixing")
+TERMINAL_STATUSES = ("succeeded", "failed", "cancelled", "declined")
 
 
 class NotFoundError(Exception):
@@ -25,11 +34,7 @@ class ConflictError(Exception):
     pass
 
 
-def _iso(v: Any) -> Any:
-    if hasattr(v, "isoformat"):
-        return v.isoformat()
-    return v
-
+# ---------------- 事件 ----------------
 
 async def emit_event(project_id: uuid.UUID, run_id: uuid.UUID | None, type_: str, payload: dict | None = None) -> dict:
     """事件写 PG（可重放）+ 推 Redis（实时 SSE）。"""
@@ -52,6 +57,33 @@ async def emit_event(project_id: uuid.UUID, run_id: uuid.UUID | None, type_: str
     except Exception as exc:  # noqa: BLE001 —— 事件已落库，推送失败不影响主流程
         log.warning("publish event failed: %s", exc)
     return event
+
+
+# ---------------- 版本 ----------------
+
+def version_payload(row: dict[str, Any]) -> dict:
+    """把 versions 行整理成 API / SSE 统一的版本结构（含 html）。"""
+    files = row.get("files") or {}
+    if isinstance(files, str):
+        try:
+            import json
+            files = json.loads(files)
+        except ValueError:
+            files = {}
+    html = files.get("index.html", "") if isinstance(files, dict) else ""
+    return {
+        "id": str(row["id"]),
+        "project_id": str(row["project_id"]),
+        "number": row["number"],
+        "label": row.get("label") or f"v{row['number']}",
+        "summary": row.get("summary") or "",
+        "html": html,
+        "size": len(html.encode("utf-8")),
+        "file_names": sorted(files.keys()) if isinstance(files, dict) else [],
+        "parent_version_id": str(row["parent_version_id"]) if row.get("parent_version_id") else None,
+        "run_id": str(row["run_id"]) if row.get("run_id") else None,
+        "created_at": row["created_at"],
+    }
 
 
 # ---------------- projects ----------------
@@ -77,14 +109,28 @@ async def get_project(project_id: uuid.UUID) -> dict:
         messages = await conn.fetch("SELECT * FROM messages WHERE project_id = $1 ORDER BY created_at ASC", project_id)
         runs = await conn.fetch("SELECT * FROM runs WHERE project_id = $1 ORDER BY created_at DESC LIMIT 20", project_id)
         versions = await conn.fetch("SELECT * FROM versions WHERE project_id = $1 ORDER BY number DESC", project_id)
+        steps = []
+        if runs:
+            steps = await conn.fetch(
+                "SELECT * FROM steps WHERE run_id = ANY($1::uuid[]) ORDER BY seq ASC", [r["id"] for r in runs]
+            )
+    steps_by_run: dict[str, list[dict]] = {}
+    for s in steps:
+        d = row_to_dict(s)
+        steps_by_run.setdefault(d["run_id"], []).append(d)
     out = row_to_dict(proj)
     out["messages"] = [row_to_dict(m) for m in messages]
-    out["runs"] = [row_to_dict(r) for r in runs]
-    out["versions"] = [row_to_dict(v) for v in versions]
+    run_list = []
+    for r in runs:
+        d = row_to_dict(r)
+        d["steps"] = steps_by_run.get(d["id"], [])
+        run_list.append(d)
+    out["runs"] = run_list
+    out["versions"] = [version_payload(row_to_dict(v)) for v in versions]
     return out
 
 
-# ---------------- runs ----------------
+# ---------------- runs：创建与规划 ----------------
 
 async def start_run(project_id: uuid.UUID, content: str) -> dict:
     """创建 user message + run(queued)，拿不到项目锁或撞唯一索引都返回 Conflict。"""
@@ -108,8 +154,8 @@ async def start_run(project_id: uuid.UUID, content: str) -> dict:
                     msg_id, project_id, content,
                 )
                 await conn.execute(
-                    "INSERT INTO runs (id, project_id, status, trigger_message_id, model) VALUES ($1, $2, 'queued', $3, $4)",
-                    run_id, project_id, msg_id, None,
+                    "INSERT INTO runs (id, project_id, status, trigger_message_id) VALUES ($1, $2, 'queued', $3)",
+                    run_id, project_id, msg_id,
                 )
     except asyncpg.UniqueViolationError as exc:
         await release_run_lock(str(project_id), str(run_id))
@@ -123,7 +169,7 @@ async def start_run(project_id: uuid.UUID, content: str) -> dict:
     return {"run_id": str(run_id), "message_id": str(msg_id), "status": "queued"}
 
 
-async def _add_step(run_id: uuid.UUID, agent: str, title: str) -> dict:
+async def _start_step(run_id: uuid.UUID, project_id: uuid.UUID, agent: str, title: str) -> dict:
     step_id = uuid.uuid4()
     async with pool().acquire() as conn:
         row = await conn.fetchrow(
@@ -134,14 +180,23 @@ async def _add_step(run_id: uuid.UUID, agent: str, title: str) -> dict:
             """,
             step_id, run_id, agent, title,
         )
-    return row_to_dict(row)
+    step = row_to_dict(row)
+    await emit_event(project_id, run_id, "step.started", {"step": step})
+    return step
+
+
+async def _finish_step(step_id: uuid.UUID, run_id: uuid.UUID, project_id: uuid.UUID, status: str, detail: list[str]) -> None:
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE steps SET status = $2, detail = $3, ended_at = now() WHERE id = $1 RETURNING seq",
+            step_id, status, detail,
+        )
+    if row is not None:
+        await emit_event(project_id, run_id, "step.finished", {"step_id": str(step_id), "seq": row["seq"], "status": status, "detail": detail})
 
 
 async def execute_mike_run(run_id: uuid.UUID, project_id: uuid.UUID, user_text: str) -> None:
-    """后台任务：Mike 规划 → 写回 run / step / 卡片消息 / 事件。
-
-    失败不抛出（后台任务抛错只会打日志），状态与错误都落到库里。
-    """
+    """后台任务：Mike 规划 → 写回 run / step / 卡片消息 / 事件。失败不抛出，状态与错误落库并释放锁。"""
     step_id: uuid.UUID | None = None
     try:
         async with pool().acquire() as conn:
@@ -162,9 +217,8 @@ async def execute_mike_run(run_id: uuid.UUID, project_id: uuid.UUID, user_text: 
             )
 
         await emit_event(project_id, run_id, "run.status", {"status": "planning"})
-        step = await _add_step(run_id, "mike", "理解需求，产出计划与 Spec")
+        step = await _start_step(run_id, project_id, "mike", "理解需求，产出计划与 Spec")
         step_id = uuid.UUID(step["id"])
-        await emit_event(project_id, run_id, "step.started", {"step": step})
 
         req = MikePlanRequest(
             message=user_text,
@@ -175,14 +229,13 @@ async def execute_mike_run(run_id: uuid.UUID, project_id: uuid.UUID, user_text: 
         resp = await run_mike(req)
         plan_dict = resp.plan.model_dump()
         meta_dict = resp.meta.model_dump()
+        tokens = resp.meta.input_tokens + resp.meta.output_tokens
 
         async with pool().acquire() as conn:
             cur_status = await conn.fetchval("SELECT status FROM runs WHERE id = $1", run_id)
             if cur_status == "cancelled":
                 await conn.execute("UPDATE steps SET status = 'failed', ended_at = now() WHERE id = $1", step_id)
                 return
-            seq = await conn.fetchval("SELECT seq FROM steps WHERE id = $1", step_id)
-            seq = seq or 1
             detail = [
                 f"意图识别：{'新建应用' if resp.plan.intent == 'create' else '增量修改'}",
                 "Spec：" + " / ".join(s.name for s in resp.plan.spec.sections),
@@ -206,31 +259,53 @@ async def execute_mike_run(run_id: uuid.UUID, project_id: uuid.UUID, user_text: 
                 card_id, project_id, {"type": "plan", "run_id": str(run_id), "plan": plan_dict, "meta": meta_dict},
             )
 
-        await emit_event(project_id, run_id, "step.finished", {"step_id": str(step_id), "seq": seq, "status": "done", "detail": detail})
-        await emit_event(project_id, run_id, "card.plan", {
-            "message_id": str(card_id), "plan": plan_dict, "meta": meta_dict,
-        })
-        await emit_event(project_id, run_id, "run.status", {"status": "waiting_approval", "intent": resp.plan.intent})
+        await emit_event(project_id, run_id, "step.finished", {"step_id": str(step_id), "seq": step["seq"], "status": "done", "detail": detail})
+        await emit_event(project_id, run_id, "card.plan", {"message_id": str(card_id), "plan": plan_dict, "meta": meta_dict})
+        await emit_event(
+            project_id, run_id, "run.status",
+            {"status": "waiting_approval", "intent": resp.plan.intent, "tokens": tokens, "elapsed_ms": resp.meta.elapsed_ms},
+        )
 
     except Exception as exc:  # noqa: BLE001
         err = str(exc) if isinstance(exc, MikeError) else f"{type(exc).__name__}: {exc}"
-        log.exception("mike run %s failed: %s", run_id, err)
-        try:
-            async with pool().acquire() as conn:
-                if step_id is not None:
-                    await conn.execute(
-                        "UPDATE steps SET status = 'failed', detail = $2, ended_at = now() WHERE id = $1",
-                        step_id, [err[:300]],
-                    )
-                await conn.execute(
-                    "UPDATE runs SET status = 'failed', error = $2, ended_at = now() WHERE id = $1 AND status <> 'cancelled'",
-                    run_id, err[:1000],
-                )
-            await emit_event(project_id, run_id, "step.finished", {"step_id": str(step_id) if step_id else None, "status": "failed", "detail": [err[:300]]})
-            await emit_event(project_id, run_id, "run.status", {"status": "failed", "error": err[:500]})
-        except Exception:  # noqa: BLE001
-            log.exception("failed to persist run failure")
+        await _abort_with_error(run_id, project_id, step_id, err)
 
+
+async def _abort_with_error(run_id: uuid.UUID, project_id: uuid.UUID | None, step_id: uuid.UUID | None, err: str) -> None:
+    """后台任务兜底：把失败写进 step / run 并发事件，最后释放项目锁。"""
+    log.error("run %s failed: %s", run_id, err)
+    try:
+        if project_id is None:
+            async with pool().acquire() as conn:
+                project_id = await conn.fetchval("SELECT project_id FROM runs WHERE id = $1", run_id)
+        if project_id is None:
+            return
+        if step_id is not None:
+            async with pool().acquire() as conn:
+                row = await conn.fetchrow(
+                    "UPDATE steps SET status = 'failed', detail = $2, ended_at = now() WHERE id = $1 RETURNING seq, status",
+                    step_id, [err[:300]],
+                )
+            if row is not None:
+                await emit_event(project_id, run_id, "step.finished", {"step_id": str(step_id), "seq": row["seq"], "status": "failed", "detail": [err[:300]]})
+        async with pool().acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE runs SET status = 'failed', error = $2, ended_at = now() "
+                "WHERE id = $1 AND status NOT IN ('cancelled', 'succeeded', 'declined') RETURNING tokens_in, tokens_out",
+                run_id, err[:1000],
+            )
+        if row is not None:
+            await emit_event(project_id, run_id, "run.status", {"status": "failed", "error": err[:500], "tokens": row["tokens_in"] + row["tokens_out"]})
+    except Exception:  # noqa: BLE001
+        log.exception("failed to persist run failure")
+    finally:
+        try:
+            await release_run_lock(str(project_id), str(run_id))
+        except Exception:  # noqa: BLE001
+            log.exception("failed to release run lock")
+
+
+# ---------------- 审批 / 取消 ----------------
 
 async def _finish_run(run_id: uuid.UUID, approve: bool) -> dict:
     async with pool().acquire() as conn:
@@ -241,15 +316,20 @@ async def _finish_run(run_id: uuid.UUID, approve: bool) -> dict:
             raise ConflictError(f"当前状态为 {run['status']}，不可审批")
         new_status = "approved" if approve else "declined"
         row = await conn.fetchrow(
-            "UPDATE runs SET status = $2, ended_at = now() WHERE id = $1 AND status = 'waiting_approval' RETURNING *",
+            "UPDATE runs SET status = $2, ended_at = CASE WHEN $2 = 'declined' THEN now() ELSE ended_at END "
+            "WHERE id = $1 AND status = 'waiting_approval' RETURNING *",
             run_id, new_status,
         )
+    if row is None:
+        raise ConflictError("状态已变化，请重试")
     await emit_event(run["project_id"], run_id, "run.status", {"status": new_status})
-    await release_run_lock(str(run["project_id"]), str(run_id))
+    if not approve:
+        await release_run_lock(str(run["project_id"]), str(run_id))
     return row_to_dict(row)
 
 
 async def approve_run(run_id: uuid.UUID) -> dict:
+    """批准计划：状态转 approved，项目锁保持到生成结束。"""
     return await _finish_run(run_id, True)
 
 
@@ -262,13 +342,15 @@ async def cancel_run(run_id: uuid.UUID) -> dict:
         run = await conn.fetchrow("SELECT * FROM runs WHERE id = $1", run_id)
         if run is None:
             raise NotFoundError("run 不存在")
-        if run["status"] not in ("queued", "planning", "waiting_approval"):
+        if run["status"] not in ACTIVE_STATUSES:
             raise ConflictError(f"当前状态为 {run['status']}，不可取消")
         row = await conn.fetchrow(
             "UPDATE runs SET status = 'cancelled', ended_at = now(), error = '用户已停止' "
-            "WHERE id = $1 AND status IN ('queued', 'planning', 'waiting_approval') RETURNING *",
-            run_id,
+            "WHERE id = $1 AND status = ANY($2::text[]) RETURNING *",
+            run_id, list(ACTIVE_STATUSES),
         )
+    if row is None:
+        raise ConflictError("状态已变化，请重试")
     await emit_event(run["project_id"], run_id, "run.status", {"status": "cancelled"})
     await release_run_lock(str(run["project_id"]), str(run_id))
     return row_to_dict(row)
@@ -283,6 +365,345 @@ async def get_run(run_id: uuid.UUID) -> dict:
     out = row_to_dict(run)
     out["steps"] = [row_to_dict(s) for s in steps]
     return out
+
+
+# ---------------- 生成 / 校验 / 修复 ----------------
+
+async def _create_version(project_id: uuid.UUID, run_id: uuid.UUID, files: dict[str, str], summary: str, parent_id: uuid.UUID | str | None) -> dict:
+    vid = uuid.uuid4()
+    parent_uuid = uuid.UUID(str(parent_id)) if parent_id else None
+    async with pool().acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT id FROM projects WHERE id = $1 FOR UPDATE", project_id)  # 同项目版本号串行
+            number = await conn.fetchval("SELECT COALESCE(MAX(number), 0) + 1 FROM versions WHERE project_id = $1", project_id)
+            row = await conn.fetchrow(
+                "INSERT INTO versions (id, project_id, number, label, summary, files, parent_version_id, run_id) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+                vid, project_id, number, f"v{number}", summary.strip()[:80] or f"v{number}", files, parent_uuid, run_id,
+            )
+            await conn.execute("UPDATE projects SET active_version_id = $2 WHERE id = $1", project_id, vid)
+    return row_to_dict(row)
+
+
+async def _add_usage(run_id: uuid.UUID, tokens_in: int, tokens_out: int, elapsed_ms: int) -> None:
+    async with pool().acquire() as conn:
+        await conn.execute(
+            "UPDATE runs SET tokens_in = tokens_in + $2, tokens_out = tokens_out + $3, duration_ms = COALESCE(duration_ms, 0) + $4 WHERE id = $1",
+            run_id, tokens_in, tokens_out, elapsed_ms,
+        )
+
+
+async def _run_status_payload(run_id: uuid.UUID, status: str, **extra: Any) -> dict:
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow("SELECT tokens_in, tokens_out, duration_ms FROM runs WHERE id = $1", run_id)
+    payload: dict[str, Any] = {"status": status, **extra}
+    if row is not None:
+        payload["tokens"] = row["tokens_in"] + row["tokens_out"]
+        payload["elapsed_ms"] = row["duration_ms"]
+    return payload
+
+
+async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID) -> bool:
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE runs SET status = 'succeeded', ended_at = now(), error = NULL "
+            "WHERE id = $1 AND status IN ('running', 'verifying', 'fixing') RETURNING tokens_in, tokens_out, duration_ms",
+            run_id,
+        )
+    if row is None:
+        return False
+    await emit_event(
+        project_id, run_id, "run.status",
+        {"status": "succeeded", "tokens": row["tokens_in"] + row["tokens_out"], "elapsed_ms": row["duration_ms"]},
+    )
+    await release_run_lock(str(project_id), str(run_id))
+    return True
+
+
+async def _mark_failed(run_id: uuid.UUID, project_id: uuid.UUID, error: str) -> bool:
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE runs SET status = 'failed', error = $2, ended_at = now() "
+            "WHERE id = $1 AND status NOT IN ('cancelled', 'declined', 'succeeded') RETURNING tokens_in, tokens_out, duration_ms",
+            run_id, error[:1000],
+        )
+    if row is None:
+        return False
+    await emit_event(
+        project_id, run_id, "run.status",
+        {"status": "failed", "error": error[:500], "tokens": row["tokens_in"] + row["tokens_out"], "elapsed_ms": row["duration_ms"]},
+    )
+    await release_run_lock(str(project_id), str(run_id))
+    return True
+
+
+async def _is_cancelled(run_id: uuid.UUID) -> bool:
+    async with pool().acquire() as conn:
+        return (await conn.fetchval("SELECT status FROM runs WHERE id = $1", run_id)) == "cancelled"
+
+
+def _tool_lines(tool_calls: list[str]) -> list[str]:
+    seen: list[str] = []
+    for tc in tool_calls:
+        line = f'{tc}("/index.html")' if tc in ("read_file", "write_file", "edit_file") else f"{tc}()"
+        if line not in seen:
+            seen.append(line)
+    return seen[:6]
+
+
+async def _run_verifier(
+    run_id: uuid.UUID, project_id: uuid.UUID, files: dict[str, str], title: str, round_no: int
+) -> dict:
+    """Verifier 静态校验步骤：返回 verify_files 的 report，并已发出 step / verify.result 事件。"""
+    step = await _start_step(run_id, project_id, "verifier", title)
+    report = verify_files(files)
+    detail = check_lines(report) + ["运行时错误：由预览页 onerror / unhandledrejection 实时上报"]
+    await _finish_step(uuid.UUID(step["id"]), run_id, project_id, "done" if report["passed"] else "failed", detail)
+    await emit_event(
+        project_id, run_id, "verify.result",
+        {"round": round_no, "passed": report["passed"], "checks": report["checks"], "errors": report["errors"]},
+    )
+    return report
+
+
+async def execute_generation_run(run_id: uuid.UUID) -> None:
+    """后台任务：批准后 Alex 生成/修改 → 写入新版本 → Verifier → 成功；静态检查不过则自动修复 1 轮。"""
+    project_id: uuid.UUID | None = None
+    step_id: uuid.UUID | None = None
+    try:
+        async with pool().acquire() as conn:
+            run = await conn.fetchrow("SELECT * FROM runs WHERE id = $1", run_id)
+            if run is None:
+                return
+            project_id = run["project_id"]
+            moved = await conn.fetchrow("UPDATE runs SET status = 'running' WHERE id = $1 AND status = 'approved' RETURNING id", run_id)
+            if moved is None:
+                return  # 已被取消
+            proj = await conn.fetchrow("SELECT id, name, active_version_id FROM projects WHERE id = $1", project_id)
+            cur_ver = None
+            if proj["active_version_id"]:
+                cur_ver = await conn.fetchrow("SELECT * FROM versions WHERE id = $1", proj["active_version_id"])
+            trigger = ""
+            if run["trigger_message_id"]:
+                trigger = await conn.fetchval("SELECT content FROM messages WHERE id = $1", run["trigger_message_id"]) or ""
+            plan = run["plan"] if isinstance(run["plan"], dict) else {}
+            intent = run["intent"] or ("modify" if cur_ver else "create")
+            proj_name = proj["name"]
+            cur_files = (cur_ver["files"] if cur_ver else {}) or {}
+            cur_summary = cur_ver["summary"] if cur_ver else None
+            cur_id = cur_ver["id"] if cur_ver else None
+
+        kind = "create" if intent == "create" else "modify"
+        await emit_event(project_id, run_id, "run.status", {"status": "running", "intent": intent})
+        step = await _start_step(run_id, project_id, "alex", "编写页面并写入 index.html" if kind == "create" else "读取当前版本并应用修改")
+        step_id = uuid.UUID(step["id"])
+
+        result = await run_alex(
+            AlexRequest(
+                kind=kind, instruction=trigger, project_name=proj_name, spec=plan.get("spec"), plan=plan,
+                current_files=cur_files if kind == "modify" else {}, prev_summary=cur_summary,
+            )
+        )
+        if await _is_cancelled(run_id):
+            await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
+            return
+
+        version = await _create_version(project_id, run_id, result.files, result.summary, cur_id)
+        kb = round(len(result.files.get("index.html", "").encode("utf-8")) / 1024, 1)
+        detail = _tool_lines(result.meta.tool_calls) + [
+            f"已生成 {version['label']} · {kb} KB",
+            f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
+        ]
+        await _add_usage(run_id, result.meta.input_tokens, result.meta.output_tokens, result.meta.elapsed_ms)
+        await _finish_step(step_id, run_id, project_id, "done", detail)
+        step_id = None
+        await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
+
+        await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying"))
+        report = await _run_verifier(run_id, project_id, result.files, "构建与运行时检查", round_no=1)
+        if report["passed"]:
+            await _mark_succeeded(run_id, project_id)
+            return
+
+        # 静态检查未通过：自动进入修复（≤ repair_max_rounds 轮）
+        max_rounds = get_settings().repair_max_rounds
+        if max_rounds <= 0:
+            await _mark_failed(run_id, project_id, "；".join(report["errors"]) or "Verifier 静态检查未通过")
+            return
+        async with pool().acquire() as conn:
+            moved = await conn.fetchrow(
+                "UPDATE runs SET status = 'fixing', repair_rounds = repair_rounds + 1 WHERE id = $1 AND status = 'verifying' RETURNING repair_rounds",
+                run_id,
+            )
+        if moved is None:
+            return
+        await emit_event(project_id, run_id, "run.status", {"status": "fixing", "round": moved["repair_rounds"]})
+        await _repair_loop(run_id, project_id, row_to_dict(version), report["errors"], moved["repair_rounds"], proj_name, plan)
+
+    except Exception as exc:  # noqa: BLE001
+        await _abort_with_error(run_id, project_id, step_id, f"{type(exc).__name__}: {exc}")
+
+
+async def execute_runtime_repair_run(run_id: uuid.UUID, errors: list[str], round_no: int) -> None:
+    """后台任务：预览页上报运行时错误后，记录 Verifier 失败步骤 → Alex 修复 → 二次校验。"""
+    project_id: uuid.UUID | None = None
+    step_id: uuid.UUID | None = None
+    try:
+        async with pool().acquire() as conn:
+            run = await conn.fetchrow("SELECT * FROM runs WHERE id = $1", run_id)
+            if run is None:
+                return
+            project_id = run["project_id"]
+            if run["status"] != "fixing":
+                return  # 已被取消
+            proj = await conn.fetchrow("SELECT name FROM projects WHERE id = $1", project_id)
+            prev = await conn.fetchrow("SELECT * FROM versions WHERE project_id = $1 ORDER BY number DESC LIMIT 1", project_id)
+            plan = run["plan"] if isinstance(run["plan"], dict) else {}
+            proj_name = proj["name"] if proj else None
+
+        vstep = await _start_step(run_id, project_id, "verifier", "检测到运行时异常")
+        await _finish_step(uuid.UUID(vstep["id"]), run_id, project_id, "failed", errors)
+        await emit_event(project_id, run_id, "verify.result", {"round": round_no, "passed": False, "checks": [], "errors": errors})
+        if await _is_cancelled(run_id):
+            return
+        await _repair_loop(run_id, project_id, row_to_dict(prev) if prev else None, errors, round_no, proj_name, plan)
+    except Exception as exc:  # noqa: BLE001
+        await _abort_with_error(run_id, project_id, step_id, f"{type(exc).__name__}: {exc}")
+
+
+async def _repair_loop(
+    run_id: uuid.UUID,
+    project_id: uuid.UUID,
+    prev_version: dict | None,
+    errors: list[str],
+    round_no: int,
+    project_name: str | None,
+    plan: dict,
+) -> None:
+    """Alex 根据错误日志修复 → 新版本 → 二次校验 → 成功或失败（不再递归）。"""
+    step_id: uuid.UUID | None = None
+    try:
+        step = await _start_step(run_id, project_id, "alex", "根据错误日志自动修复")
+        step_id = uuid.UUID(step["id"])
+        prev_files = (prev_version or {}).get("files") or {}
+        result = await run_alex(
+            AlexRequest(
+                kind="repair",
+                instruction="页面校验或运行时出错，请根据错误信息定位根因并修复，保持原有功能不变",
+                project_name=project_name,
+                spec=plan.get("spec") if isinstance(plan, dict) else None,
+                plan=plan,
+                current_files=prev_files,
+                error_log=errors,
+                prev_summary=(prev_version or {}).get("summary"),
+            )
+        )
+        if await _is_cancelled(run_id):
+            await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
+            return
+
+        version = await _create_version(
+            project_id, run_id, result.files, result.summary, (prev_version or {}).get("id")
+        )
+        kb = round(len(result.files.get("index.html", "").encode("utf-8")) / 1024, 1)
+        detail = [e[:120] for e in errors[:3]] + _tool_lines(result.meta.tool_calls) + [
+            f"已写入 {version['label']} · {kb} KB，准备重新校验",
+            f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
+        ]
+        await _add_usage(run_id, result.meta.input_tokens, result.meta.output_tokens, result.meta.elapsed_ms)
+        await _finish_step(step_id, run_id, project_id, "done", detail)
+        step_id = None
+        await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
+
+        await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying", round=round_no + 1))
+        report = await _run_verifier(run_id, project_id, result.files, "二次校验", round_no=round_no + 1)
+        if report["passed"]:
+            await _mark_succeeded(run_id, project_id)
+        else:
+            await _mark_failed(run_id, project_id, "自动修复后仍未通过校验：" + ("；".join(report["errors"]) or "静态检查未通过"))
+    except Exception as exc:  # noqa: BLE001
+        await _abort_with_error(run_id, project_id, step_id, f"{type(exc).__name__}: {exc}")
+
+
+# ---------------- 运行时错误上报 ----------------
+
+async def submit_runtime_errors(run_id: uuid.UUID, report: RuntimeErrorReport) -> dict:
+    """预览页捕获到运行时错误：仅对 succeeded 且未超修复上限的 run 受理，转 fixing 并返回待执行任务信息。"""
+    max_rounds = get_settings().repair_max_rounds
+    msg = report.message.strip()
+    lines = [msg if msg.lower().startswith(("uncaught", "error", "typeerror", "referenceerror", "syntaxerror")) else f"Uncaught {msg}"]
+    lines.append(f"    at {report.source or 'index.html'}:{report.lineno or 0}:{report.colno or 0}")
+    if report.stack:
+        extra = [ln.strip() for ln in report.stack.splitlines()[:4] if ln.strip() and ln.strip() != msg]
+        lines.extend("    " + ln for ln in extra)
+
+    async with pool().acquire() as conn:
+        run = await conn.fetchrow("SELECT * FROM runs WHERE id = $1", run_id)
+        if run is None:
+            raise NotFoundError("run 不存在")
+        if run["status"] != "succeeded":
+            raise ConflictError(f"当前状态为 {run['status']}，仅已完成的 run 接受运行时错误上报")
+        if run["repair_rounds"] >= max_rounds:
+            raise ConflictError(f"已达自动修复上限（{max_rounds} 轮），可继续发送消息让 Alex 修改")
+        project_id = run["project_id"]
+
+    if not await acquire_run_lock(str(project_id), str(run_id)):
+        raise ConflictError("该项目已有正在进行的生成，请稍候")
+    try:
+        async with pool().acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE runs SET status = 'fixing', repair_rounds = repair_rounds + 1, error = NULL "
+                "WHERE id = $1 AND status = 'succeeded' AND repair_rounds < $2 RETURNING repair_rounds",
+                run_id, max_rounds,
+            )
+    except Exception:
+        await release_run_lock(str(project_id), str(run_id))
+        raise
+    if row is None:
+        await release_run_lock(str(project_id), str(run_id))
+        raise ConflictError("状态已变化，请稍后重试")
+
+    round_no = row["repair_rounds"]
+    await emit_event(project_id, run_id, "run.status", {"status": "fixing", "round": round_no})
+    return {"accepted": True, "run_id": str(run_id), "repair_round": round_no, "errors": lines}
+
+
+# ---------------- 版本：查询 / 回滚 ----------------
+
+async def list_versions(project_id: uuid.UUID) -> list[dict]:
+    async with pool().acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM versions WHERE project_id = $1 ORDER BY number DESC", project_id)
+    return [version_payload(row_to_dict(r)) for r in rows]
+
+
+async def get_version(version_id: uuid.UUID) -> dict:
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM versions WHERE id = $1", version_id)
+    if row is None:
+        raise NotFoundError("版本不存在")
+    return version_payload(row_to_dict(row))
+
+
+async def get_version_files(version_id: uuid.UUID) -> dict[str, str]:
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow("SELECT files FROM versions WHERE id = $1", version_id)
+    if row is None:
+        raise NotFoundError("版本不存在")
+    return row["files"] or {}
+
+
+async def rollback_version(project_id: uuid.UUID, version_id: uuid.UUID) -> dict:
+    """回滚 = 把项目的 active_version_id 指回历史版本（版本本身不可变）。"""
+    async with pool().acquire() as conn:
+        proj = await conn.fetchrow("SELECT id FROM projects WHERE id = $1", project_id)
+        if proj is None:
+            raise NotFoundError("项目不存在")
+        ver = await conn.fetchrow("SELECT id FROM versions WHERE id = $1 AND project_id = $2", version_id, project_id)
+        if ver is None:
+            raise NotFoundError("版本不存在或不属于该项目")
+        await conn.execute("UPDATE projects SET active_version_id = $2 WHERE id = $1", project_id, version_id)
+        row = await conn.fetchrow("SELECT * FROM versions WHERE id = $1", version_id)
+    return {"project_id": str(project_id), "active_version_id": str(version_id), "version": version_payload(row_to_dict(row))}
 
 
 async def list_events(project_id: uuid.UUID, after: int = 0, limit: int = 500) -> list[dict]:

@@ -20,6 +20,12 @@ class Settings:
     mike_reasoning_effort: str = "low"
     mike_temperature: float = 0.1
     mike_timeout_s: float = 120.0
+    # Alex（工程 Agent）
+    alex_model: str = "deepseek-flash"
+    alex_temperature: float = 0.2
+    alex_timeout_s: float = 180.0
+    alex_max_tokens: int = 8192
+    repair_max_rounds: int = 1
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     # PostgreSQL
     pg_host: str = "127.0.0.1"
@@ -44,6 +50,11 @@ def get_settings() -> Settings:
         mike_reasoning_effort=os.getenv("MIKE_REASONING_EFFORT", "low"),
         mike_temperature=float(os.getenv("MIKE_TEMPERATURE", "0.1")),
         mike_timeout_s=float(os.getenv("MIKE_TIMEOUT_S", "120")),
+        alex_model=os.getenv("ALEX_MODEL", "deepseek-flash"),
+        alex_temperature=float(os.getenv("ALEX_TEMPERATURE", "0.2")),
+        alex_timeout_s=float(os.getenv("ALEX_TIMEOUT_S", "180")),
+        alex_max_tokens=int(os.getenv("ALEX_MAX_TOKENS", "8192")),
+        repair_max_rounds=int(os.getenv("REPAIR_MAX_ROUNDS", "1")),
         allowed_origins=tuple(o.strip() for o in origins.split(",") if o.strip()),
         pg_host=os.getenv("POSTGRESQL_HOST", "127.0.0.1"),
         pg_port=int(os.getenv("POSTGRESQL_PORT", "5432")),

@@ -70,3 +70,37 @@ class UsageMeta(BaseModel):
 class MikePlanResponse(BaseModel):
     plan: MikePlan
     meta: UsageMeta
+
+
+# ---------- Alex（工程 Agent） ----------
+
+class AlexRequest(BaseModel):
+    kind: Literal["create", "modify", "repair"] = Field(description="create 首版 / modify 按指令修改 / repair 按错误日志修复")
+    instruction: str = Field(min_length=1, description="用户需求或修改指令（repair 时为错误说明）")
+    project_name: str | None = None
+    spec: dict | None = Field(default=None, description="Mike 产出的 Spec")
+    plan: dict | None = Field(default=None, description="Mike 产出的 MikePlan（可含 spec / plan）")
+    current_files: dict[str, str] = Field(default_factory=dict, description="当前版本文件（path → 文本内容），modify/repair 时作为工作区初始文件")
+    error_log: list[str] = Field(default_factory=list, description="repair 时的错误日志行")
+    prev_summary: str | None = Field(default=None, description="上一版版本说明（可选）")
+
+
+class AlexResult(BaseModel):
+    files: dict[str, str] = Field(default_factory=dict, description="最终工作区文本文件（至少含 index.html）")
+    summary: str = Field(default="", description="一句话版本说明（≤30 字）")
+    message: str = Field(default="", description="Alex 最后一条自然语言消息")
+    meta: UsageMeta
+
+
+# ---------- API 请求：运行时错误上报 / 回滚 ----------
+
+class RuntimeErrorReport(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+    source: str | None = Field(default=None, max_length=200)
+    lineno: int | None = Field(default=None, ge=0)
+    colno: int | None = Field(default=None, ge=0)
+    stack: str | None = Field(default=None, max_length=1500)
+
+
+class RollbackRequest(BaseModel):
+    version_id: str

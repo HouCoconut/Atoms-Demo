@@ -1,21 +1,43 @@
-"""HTTP API：项目 / 消息创建 run / SSE 事件流 / 审批 / 取消。"""
+"""HTTP API：项目 / 消息创建 run / SSE 事件流 / 审批 / 取消 / 运行时错误上报 / 版本与预览。"""
 from __future__ import annotations
 
-import asyncio
+import asyncio  # noqa: F401 —— 保留给类型提示与调试
+import io
 import json
 import time
 import uuid
+import zipfile
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import cache
 from .agents.mike import MikeError, run_mike
-from .schemas import MikePlanRequest, MikePlanResponse
+from .schemas import MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
 from .services import runs as svc
 
 router = APIRouter(prefix="/api")
+preview_router = APIRouter()
+
+_MEDIA_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
+
+# 预览时注入的运行时错误上报脚本：只注入到响应里，不改落库文件（导出/下载仍是干净源码）
+_PREVIEW_REPORTER = """<script>(function(){function send(m){try{parent.postMessage({source:'atoms-preview',type:'runtime-error',payload:m},'*')}catch(e){}}window.addEventListener('error',function(e){send({message:String((e&&e.message)||'Script error'),source:(String((e&&e.filename)||'').split('/').pop()||'index.html'),lineno:Number((e&&e.lineno)||0),colno:Number((e&&e.colno)||0),stack:String((e&&e.error&&e.error.stack)||'').slice(0,1200)});},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;send({message:'Unhandled rejection: '+String((r&&r.message)||r),source:'index.html',lineno:0,colno:0,stack:String((r&&r.stack)||'').slice(0,1200)});});})();</script>"""
 
 
 class ProjectCreate(BaseModel):
@@ -50,6 +72,16 @@ async def list_projects() -> dict:
 async def get_project(project_id: uuid.UUID) -> dict:
     try:
         return await svc.get_project(project_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+
+
+@router.post("/projects/{project_id}/rollback")
+async def rollback(project_id: uuid.UUID, body: RollbackRequest) -> dict:
+    try:
+        return await svc.rollback_version(project_id, uuid.UUID(body.version_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="version_id 不是合法的 UUID") from exc
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from exc
 
@@ -139,11 +171,13 @@ async def get_run(run_id: uuid.UUID) -> dict:
 
 
 @router.post("/runs/{run_id}/approve")
-async def approve(run_id: uuid.UUID) -> dict:
+async def approve(run_id: uuid.UUID, background: BackgroundTasks) -> dict:
     try:
-        return await svc.approve_run(run_id)
+        row = await svc.approve_run(run_id)
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from exc
+    background.add_task(svc.execute_generation_run, run_id)
+    return row
 
 
 @router.post("/runs/{run_id}/decline")
@@ -160,6 +194,74 @@ async def cancel(run_id: uuid.UUID) -> dict:
         return await svc.cancel_run(run_id)
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from exc
+
+
+@router.post("/runs/{run_id}/runtime-errors", status_code=202)
+async def runtime_errors(run_id: uuid.UUID, body: RuntimeErrorReport, background: BackgroundTasks) -> dict:
+    """预览页捕获到运行时错误（onerror / unhandledrejection）→ 触发 Alex 自动修复（≤1 轮）。"""
+    try:
+        res = await svc.submit_runtime_errors(run_id, body)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+    background.add_task(svc.execute_runtime_repair_run, run_id, res["errors"], res["repair_round"])
+    return {"accepted": True, "run_id": res["run_id"], "repair_round": res["repair_round"]}
+
+
+# ---------------- 版本 ----------------
+
+@router.get("/versions/{version_id}")
+async def get_version(version_id: uuid.UUID) -> dict:
+    try:
+        return await svc.get_version(version_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+
+
+@router.get("/versions/{version_id}/download")
+async def download_version(version_id: uuid.UUID) -> Response:
+    try:
+        version = await svc.get_version(version_id)
+        files = await svc.get_version_files(version_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, content in files.items():
+            zf.writestr(name, content)
+    filename = f"atoms-{version['label']}.zip"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+# ---------------- 预览 ----------------
+
+@preview_router.get("/preview/{project_id}/{version_id}/{path:path}")
+async def preview_file(project_id: uuid.UUID, version_id: uuid.UUID, path: str = "") -> Response:
+    """按版本提供产物文件；HTML 注入运行时错误上报脚本（仅响应期注入，不落库）。"""
+    try:
+        version = await svc.get_version(version_id)
+        files = await svc.get_version_files(version_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail="版本不存在") from exc
+    if version["project_id"] != str(project_id):
+        raise HTTPException(status_code=404, detail="版本不属于该项目")
+    name = (path or "index.html").lstrip("/")
+    content = files.get(name)
+    if content is None:
+        raise HTTPException(status_code=404, detail=f"文件不存在：{name}")
+    if name.lower().endswith((".html", ".htm")):
+        low = content.lower()
+        idx = low.rfind("</body>")
+        content = (content[:idx] + _PREVIEW_REPORTER + content[idx:]) if idx != -1 else content + _PREVIEW_REPORTER
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    media = _MEDIA_TYPES.get(ext, "application/octet-stream")
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if isinstance(content, str):
+        return Response(content=content, media_type=media, headers=headers)
+    return Response(content=content, media_type=media, headers=headers)
 
 
 # ---------------- 直连 Agent（调试/冒烟，不落库） ----------------

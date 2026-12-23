@@ -21,6 +21,7 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+backend/alex_preview.html
 
 # os / editor
 .DS_Store
