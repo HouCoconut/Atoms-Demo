@@ -19,6 +19,23 @@ const activeId = computed(() => (state.view === 'workspace' ? state.project?.id 
 const armed = ref('') // 二次确认删除的会话 id
 let armedTimer = null
 
+// 折叠状态记在本地（默认展开）
+const HIST_KEY = 'atoms.histCollapsed'
+const histOpen = ref(true)
+try {
+  histOpen.value = localStorage.getItem(HIST_KEY) !== '1'
+} catch {
+  /* ignore */
+}
+function toggleHist() {
+  histOpen.value = !histOpen.value
+  try {
+    localStorage.setItem(HIST_KEY, histOpen.value ? '0' : '1')
+  } catch {
+    /* ignore */
+  }
+}
+
 function onOpen(h) {
   armed.value = ''
   openProject(h.id)
@@ -37,27 +54,6 @@ function onDelete(h) {
   clearTimeout(armedTimer)
   deleteProject(h.id)
 }
-
-function pad(n) {
-  return String(n).padStart(2, '0')
-}
-function fmtTime(iso) {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const now = new Date()
-  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`
-  const md = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  return d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}-${md}`
-}
-function histMeta(h) {
-  const parts = []
-  if (h.versions) parts.push(`${h.versions} 个版本`)
-  const t = fmtTime(h.updatedAt || h.createdAt)
-  if (t) parts.push(t)
-  return parts.join(' · ')
-}
 </script>
 
 <template>
@@ -69,6 +65,11 @@ function histMeta(h) {
 
     <template v-if="state.view === 'workspace'">
       <div class="divider"></div>
+
+      <button class="btn new-chat" type="button" title="新建对话" @click="newProject">
+        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+        <span class="label">新建对话</span>
+      </button>
 
       <div class="proj-block">
         <span class="section-label">当前会话</span>
@@ -83,11 +84,18 @@ function histMeta(h) {
     <div class="divider"></div>
 
     <div class="hist">
-      <div class="hist-head">
+      <button
+        class="hist-head"
+        type="button"
+        :aria-expanded="histOpen"
+        :title="histOpen ? '收起历史会话' : '展开历史会话'"
+        @click="toggleHist"
+      >
+        <svg class="hist-chev" :class="{ open: histOpen }" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>
         <span class="section-label">历史会话</span>
         <span class="hist-count">{{ state.history.length }}</span>
-      </div>
-      <div v-if="state.history.length" class="hist-list">
+      </button>
+      <div v-if="histOpen && state.history.length" class="hist-list">
         <div
           v-for="h in state.history"
           :key="h.id"
@@ -98,7 +106,6 @@ function histMeta(h) {
         >
           <div class="hist-main">
             <span class="hist-name">{{ h.name }}</span>
-            <span class="hist-meta">{{ histMeta(h) }}</span>
           </div>
           <button
             class="hist-del"
@@ -112,7 +119,7 @@ function histMeta(h) {
           </button>
         </div>
       </div>
-      <p v-else class="hist-empty">还没有历史会话</p>
+      <p v-else-if="histOpen" class="hist-empty">还没有历史会话</p>
     </div>
 
     <template v-if="state.view === 'workspace'">
@@ -122,10 +129,6 @@ function histMeta(h) {
       <button class="btn" :disabled="!activeVersion" title="导出 ZIP" @click="exportActive">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8m0 0L5 7m3 3 3-3M2.5 12.5v.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-.5"/></svg>
         <span class="label">导出 ZIP</span>
-      </button>
-      <button class="btn" title="新建会话" @click="newProject">
-        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
-        <span class="label">新建</span>
       </button>
     </template>
   </aside>
@@ -152,6 +155,8 @@ function histMeta(h) {
 
 .divider { height: 1px; flex: none; background: var(--line); margin: 2px -12px 2px; }
 
+.sidebar .new-chat { width: 100%; height: 34px; justify-content: center; padding: 0 10px; font-weight: 500; }
+
 .proj-block { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 0 4px; }
 .section-label { font-size: 10.5px; color: var(--dim); letter-spacing: 0.04em; white-space: nowrap; }
 .proj {
@@ -161,20 +166,26 @@ function histMeta(h) {
 .pill.status { align-self: flex-start; }
 .pill.tokens { align-self: flex-start; gap: 5px; font-size: 10.5px; }
 
-/* ---- 历史会话 ---- */
-.hist { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; margin: 0 -4px; }
-.hist-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; }
-.hist-count { font-size: 10px; color: var(--dim); font-family: var(--mono); }
+/* ---- 历史会话（可折叠） ---- */
+.hist { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 3px; margin: 0 -4px; }
+.hist-head {
+  display: flex; align-items: center; gap: 3px; width: 100%; padding: 3px 6px 3px 3px;
+  border: none; border-radius: 6px; background: transparent; color: var(--dim); text-align: left; transition: 0.14s;
+}
+.hist-head:hover { background: #141823; color: var(--sub); }
+.hist-chev { width: 10px; height: 10px; flex: none; transition: transform 0.16s ease; }
+.hist-chev.open { transform: rotate(90deg); }
+.hist-head .section-label { color: inherit; }
+.hist-count { margin-left: auto; font-size: 10px; color: var(--dim); font-family: var(--mono); }
 .hist-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 0 2px 2px 0; }
 .hist-item {
   display: flex; align-items: center; gap: 4px; min-width: 0;
-  padding: 6px 4px 6px 8px; border-radius: 8px; border: 1px solid transparent; cursor: pointer; transition: 0.14s;
+  padding: 7px 4px 7px 8px; border-radius: 8px; border: 1px solid transparent; cursor: pointer; transition: 0.14s;
 }
 .hist-item:hover { background: #141823; }
 .hist-item.active { background: rgba(124, 108, 246, 0.12); border-color: rgba(157, 140, 255, 0.28); }
-.hist-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.hist-name { font-size: 12px; color: var(--text); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hist-meta { font-size: 10px; color: var(--dim); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.hist-name { font-size: 12.5px; color: var(--text); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hist-del {
   flex: none; width: 18px; height: 18px; display: grid; place-items: center; padding: 0;
   border: none; border-radius: 5px; background: transparent; color: var(--dim);
