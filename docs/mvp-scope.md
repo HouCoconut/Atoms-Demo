@@ -158,7 +158,7 @@ POST /api/projects/{id}/messages
 - 同项目仅一个活跃 run：`CREATE UNIQUE INDEX uq_active_run_per_project ON runs(project_id) WHERE status IN ('queued','planning','waiting_approval','approved','running','verifying','fixing')`；
 - Redis：`atoms:lock:project:{project_id}`（生成锁，值为 run_id）、`atoms:turn:project:{project_id}`（轮次锁，防并发消息）、`atoms:events:{project_id}`（Pub/Sub 频道）、地理反查缓存；
 - 版本只增不改（回滚只改 `projects.active_version_id`）；预览直接读 `versions.files['index.html']`；
-- 进程启动时做恢复：活跃 run 置 `failed` 并补 `step.finished` + `run.status` 事件，清理值已无效的生成锁与残留轮次锁。
+- 进程启动时做恢复：按实例心跳（`atoms:instance:{id}`）与 run 归属（`atoms:runowner:{run_id}`）判断，只把「归属实例已失联」的活跃 run 置 `failed` 并补 `step.finished` + `run.status` 事件，清理值已无效的生成锁与持有实例已失联的轮次锁；多实例 / 多 Worker 下不会互相误杀。
 
 ---
 

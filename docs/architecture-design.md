@@ -185,7 +185,7 @@ frontend/src/       # Vue 3：App.vue + components/（TopBar / ChatPanel / Previ
 | SSE 水平扩展 | SSE 连接不绑定某个 Runner：任一 API 实例订阅事件总线即可推流；配合 `Last-Event-ID` 断线续传；网关对 SSE 关缓冲、长超时、15s 心跳 | ◐ 单机；已是「先订阅 Redis → 回放 PG 中 `id > Last-Event-ID` → 再消费实时事件按 id 去重」的结构，多实例可直接复用；心跳 15s 已有 |
 | 同项目串行、跨项目并行 | 同一项目同时只允许一个活跃 run（分布式锁 + 活跃 run 唯一索引）；不同项目充分并行 | ✅ Redis 锁 `atoms:lock:project:{id}` + 部分唯一索引 `uq_active_run_per_project` 双保险；另加轮次锁保证同项目消息串行 |
 | 公平与配额 | 租户级令牌桶：并发 run 数上限、每分钟 run 数上限、token 配额；交互式 run 优先于批量评测 | ❌（Demo 不做登录/配额，按约定裸页面开放） |
-| Worker 可恢复 | 状态机每一步落库（checkpoint）+ `lease` 租约心跳；Worker 崩溃后任务重新投递并从最近检查点恢复 | ◐ 每步落库 + 启动恢复（孤儿 run→failed、清孤锁）；无租约重投/断点续跑 |
+| Worker 可恢复 | 状态机每一步落库（checkpoint）+ `lease` 租约心跳；Worker 崩溃后任务重新投递并从最近检查点恢复 | ◐ 每步落库 + 实例心跳 / run 归属 + 启动恢复（只收尾归属实例已失联的 run、清对应孤锁，多实例安全）；无租约重投/断点续跑 |
 | 幂等 | step 级幂等键 `(run_id, seq)`；副作用工具先落幂等表再执行 | ◐ `steps(run_id, seq)` 自增顺序 + 活跃 run 唯一索引防重复创建 |
 | 背压 | 队列深度超阈值：新交互 run 降级排队；批量暂停入队 | ❌（冲突直接 409，由前端队列缓冲用户输入） |
 | 沙箱不被打爆 | 全局 + 每机准入信号量；预热池；TTL 回收 | ❌（单文件虚拟工作区，无进程沙箱） |
