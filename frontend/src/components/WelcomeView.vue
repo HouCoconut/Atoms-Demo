@@ -32,9 +32,7 @@ function focusBox() {
   <main class="welcome">
     <div class="glow"></div>
     <div class="inner">
-      <span class="pill accent"><span class="dot"></span>Multi-Agent App Builder</span>
       <h1>把想法，<span>变成可运行的应用</span></h1>
-      <p class="lead">描述你想要的页面或小工具。Mike 拆解需求，Alex 编写代码，Verifier 校验并自动修复——你只需要批准计划、查看预览。</p>
 
       <div class="composer">
         <textarea
@@ -69,13 +67,6 @@ function focusBox() {
           <svg class="p-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
         </button>
       </div>
-
-      <div class="team">
-        <span class="team-label">你的 AI 团队</span>
-        <span class="member"><i class="av mike">M</i>Mike<span>规划</span></span>
-        <span class="member"><i class="av alex">A</i>Alex<span>工程</span></span>
-        <span class="member"><i class="av verifier">V</i>Verifier<span>校验 · 自动修复</span></span>
-      </div>
     </div>
   </main>
 </template>
@@ -93,9 +84,8 @@ function focusBox() {
     radial-gradient(500px 260px at 78% 70%, rgba(74, 222, 128, 0.05), transparent 70%);
 }
 .inner { position: relative; width: 100%; max-width: 760px; text-align: center; animation: fadeUp 0.4s ease both; }
-h1 { font-size: 40px; line-height: 1.18; letter-spacing: -0.035em; margin: 18px 0 14px; font-weight: 650; }
+h1 { font-size: 40px; line-height: 1.18; letter-spacing: -0.035em; margin: 0 0 28px; font-weight: 650; }
 h1 span { background: linear-gradient(95deg, #b7abff 10%, #8f7dff 45%, #7ee7a8 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.lead { color: var(--sub); font-size: 14.5px; line-height: 1.75; max-width: 560px; margin: 0 auto 28px; }
 
 .composer {
   text-align: left; background: var(--panel); border: 1px solid var(--line-2);
@@ -131,21 +121,8 @@ textarea::placeholder { color: #5d6578; }
 .p-arrow { width: 14px; height: 14px; color: #4a5265; flex: none; transition: 0.16s; }
 .preset:hover .p-arrow { color: var(--accent); }
 
-.team { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px; margin-top: 30px; font-size: 12px; color: var(--sub); }
-.team-label { color: var(--dim); }
-.member { display: inline-flex; align-items: center; gap: 6px; }
-.member span { color: var(--dim); }
-.av {
-  width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center;
-  font-style: normal; font-size: 10px; font-weight: 700; color: #0b0c10;
-}
-.av.mike { background: linear-gradient(135deg, #c9bfff, #8b78ff); }
-.av.alex { background: linear-gradient(135deg, #9ef0be, #3ecf84); }
-.av.verifier { background: linear-gradient(135deg, #ffd98a, #f0a726); }
-
 @media (max-width: 760px) {
   h1 { font-size: 30px; }
   .presets { grid-template-columns: 1fr; }
-  .lead { font-size: 13.5px; }
 }
 </style>

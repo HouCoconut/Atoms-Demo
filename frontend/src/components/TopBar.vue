@@ -40,10 +40,7 @@ function exportActive() {
       </button>
     </template>
 
-    <template v-else>
-      <div class="spacer"></div>
-      <span class="pill">Multi-Agent App Builder</span>
-    </template>
+    <div v-else class="spacer"></div>
   </header>
 </template>
 
