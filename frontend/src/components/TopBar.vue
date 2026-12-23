@@ -2,12 +2,8 @@
 import { computed, ref } from 'vue'
 import { state, newProject, openProject, deleteProject, toggleSidebar, setSideWidth, resetSideWidth, persistLayout } from '../store'
 
-const totalTokens = computed(() =>
-  state.items.filter((i) => i.kind === 'run').reduce((s, r) => s + (r.tokens || 0), 0),
-)
 const statusText = computed(() => (state.running ? '生成中' : state.versions.length ? '已就绪' : '空闲'))
 const statusClass = computed(() => (state.running ? 'accent' : state.versions.length ? 'green' : ''))
-const fmt = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n))
 
 /* ---------------- 历史会话列表 ---------------- */
 
@@ -145,12 +141,6 @@ function startSideDrag(e) {
       </div>
       <p v-else-if="histOpen" class="hist-empty">还没有历史会话</p>
     </div>
-
-    <template v-if="state.view === 'workspace'">
-      <span v-if="totalTokens" class="pill mono tokens" :title="'本次会话累计 tokens：' + totalTokens">
-        <span class="t-label">tokens</span><span class="t-num">{{ fmt(totalTokens) }}</span>
-      </span>
-    </template>
     </div>
     <div
       class="side-resizer"
@@ -225,7 +215,6 @@ function startSideDrag(e) {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .pill.status { align-self: flex-start; }
-.pill.tokens { align-self: flex-start; gap: 5px; font-size: 10.5px; }
 
 /* ---- 历史会话（可折叠） ---- */
 .hist { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 3px; margin: 0 -4px; }
@@ -269,7 +258,7 @@ function startSideDrag(e) {
   .side-head { justify-content: center; }
   .side-toggle, .side-resizer { display: none; }
   .brand { align-self: center; padding: 0; }
-  .brand-name, .section-label, .proj, .st-text, .tokens, .new-chat .label, .hist { display: none; }
+  .brand-name, .section-label, .proj, .st-text, .new-chat .label, .hist { display: none; }
   .divider { margin: 2px 0; width: 100%; }
   .proj-block { align-items: center; padding: 0; }
   .pill.status { padding: 5px 6px; }
