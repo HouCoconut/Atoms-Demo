@@ -4,7 +4,8 @@ import { state, activeVersion, setActiveVersion, closeDrawer } from '../store'
 
 // 当前页签直接由右侧抽屉状态决定：null（关闭）时保持默认「代码」
 const tab = computed(() => state.drawer || 'code')
-const copied = ref(false)
+const copyState = ref('') // '' | 'ok' | 'fail'
+let copyTimer = null
 
 function setTab(t) {
   state.drawer = t
@@ -13,15 +14,45 @@ function setTab(t) {
 const lines = computed(() => (activeVersion.value?.html || '').split('\n'))
 const sizeKb = computed(() => activeVersion.value ? Math.max(1, Math.round(activeVersion.value.html.length / 1024)) : 0)
 
-async function copy() {
-  if (!activeVersion.value) return
+/** 非安全上下文（http://IP）或未授权时 navigator.clipboard 不可用 → 隐藏 textarea + execCommand 兜底 */
+function legacyCopy(text) {
+  let ta = null
   try {
-    await navigator.clipboard.writeText(activeVersion.value.html)
-    copied.value = true
-    setTimeout(() => (copied.value = false), 1400)
+    ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    ta.setSelectionRange(0, text.length)
+    return document.execCommand('copy')
   } catch (e) {
-    copied.value = false
+    return false
+  } finally {
+    if (ta && ta.parentNode) ta.parentNode.removeChild(ta)
   }
+}
+
+async function copy() {
+  const html = activeVersion.value?.html
+  if (!html) return
+  let ok = false
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(html)
+      ok = true
+    } catch (e) {
+      ok = legacyCopy(html)
+    }
+  } else {
+    ok = legacyCopy(html)
+  }
+  clearTimeout(copyTimer)
+  copyState.value = ok ? 'ok' : 'fail'
+  copyTimer = setTimeout(() => {
+    copyState.value = ''
+  }, ok ? 1400 : 2800)
 }
 
 const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
@@ -46,7 +77,8 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
           index.html
         </span>
         <span class="size mono">{{ sizeKb }} KB</span>
-        <button class="btn sm ghost" :disabled="!activeVersion" @click="copy">{{ copied ? '已复制' : '复制' }}</button>
+        <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
+        <button class="btn sm ghost" :class="{ failed: copyState === 'fail' }" :disabled="!activeVersion" @click="copy">{{ copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制' }}</button>
       </div>
       <div v-if="activeVersion" class="code-scroll">
         <div class="code mono">
@@ -102,6 +134,8 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 .file { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); flex: 1; }
 .file svg { width: 13px; height: 13px; color: #8f9ab0; }
 .size { font-size: 10.5px; color: var(--dim); }
+.copy-tip { font-size: 10.5px; color: #ffb4b4; white-space: nowrap; }
+.btn.failed { color: #ffb4b4; border-color: rgba(248, 113, 113, 0.35); }
 
 .code-scroll { flex: 1; overflow: auto; padding: 8px 0 16px; }
 .code { font-size: 11px; line-height: 1.65; color: #b6c0d4; min-width: max-content; }
