@@ -19,7 +19,6 @@ function exportActive() {
     <button class="brand" @click="newProject" title="回到首页">
       <span class="mark"><i></i></span>
       <span class="brand-name">Atoms</span>
-      <span class="brand-tag">Demo</span>
     </button>
 
     <template v-if="state.view === 'workspace'">
@@ -60,10 +59,6 @@ function exportActive() {
 }
 .mark i { width: 6px; height: 6px; border-radius: 50%; background: #0b0c10; display: block; }
 .brand-name { font-weight: 600; letter-spacing: -0.01em; font-size: 15px; }
-.brand-tag {
-  font-size: 10.5px; color: var(--accent); border: 1px solid rgba(157, 140, 255, 0.35);
-  background: var(--accent-soft); padding: 2px 6px; border-radius: 6px; letter-spacing: 0.02em;
-}
 .sep { color: #333a4b; }
 .proj { font-size: 13px; color: var(--text); font-weight: 500; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spacer { flex: 1; }
