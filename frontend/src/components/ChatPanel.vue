@@ -59,10 +59,31 @@ const thinkingLabel = computed(() => THINK_LABEL[state.thinkStage] || '正在处
 // 位置只在后台记录（store.geo / localStorage），不在界面上展示
 
 // 「试试」：后端在版本完成后用模型生成的下一步修改建议（≤30 字，按当前版本存取）；没有建议就不显示
+// 用户点 × 关掉后按版本 id 记住（localStorage），该版本不再显示；新版本的建议照常出现
+const SG_KEY = 'atoms.sgDismissed'
+const dismissed = ref(new Set())
+try {
+  const saved = JSON.parse(localStorage.getItem(SG_KEY) || '[]')
+  if (Array.isArray(saved)) dismissed.value = new Set(saved.slice(-300))
+} catch {
+  /* ignore */
+}
+function dismissSuggestion() {
+  const v = activeVersion.value
+  if (!v) return
+  dismissed.value.add(v.id)
+  try {
+    localStorage.setItem(SG_KEY, JSON.stringify([...dismissed.value].slice(-300)))
+  } catch {
+    /* ignore */
+  }
+}
+
 const suggestion = computed(() => {
   if (!state.project || busy.value) return ''
   const v = activeVersion.value
   if (!v || !state.versions.length) return ''
+  if (dismissed.value.has(v.id)) return ''
   return v.suggestion || ''
 })
 
@@ -233,12 +254,17 @@ watch(
         <span>{{ state.error }}</span>
         <button class="err-x" title="关闭" @click="state.error = ''">×</button>
       </div>
-      <button v-if="suggestion" class="suggest" :disabled="busy" @click="useSuggestion">
-        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6L8 2z"/></svg>
-        <span class="sg-label">试试</span>
-        <span class="sg-text">{{ suggestion }}</span>
-        <svg class="sg-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
-      </button>
+      <div v-if="suggestion" class="suggest" :class="{ disabled: busy }">
+        <button class="sg-main" type="button" :disabled="busy" title="发送这条建议" @click="useSuggestion">
+          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6L8 2z"/></svg>
+          <span class="sg-label">试试</span>
+          <span class="sg-text">{{ suggestion }}</span>
+          <svg class="sg-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
+        </button>
+        <button class="sg-close" type="button" title="关闭这条建议" aria-label="关闭建议" @click="dismissSuggestion">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+        </button>
+      </div>
 
       <div v-if="state.queue.length" class="queue-panel" :class="{ paused: state.queuePaused }">
         <div class="q-head">
@@ -399,15 +425,26 @@ watch(
 .err-x { flex: none; border: none; background: transparent; color: #ffb4b4; font-size: 15px; line-height: 1; padding: 0 2px; cursor: pointer; }
 .err-x:hover { color: #fff; }
 .suggest {
-  width: 100%; display: flex; align-items: center; gap: 7px; margin-bottom: 8px;
-  padding: 7px 10px; border-radius: 9px; background: rgba(157, 140, 255, 0.07);
-  border: 1px dashed rgba(157, 140, 255, 0.35); color: #c9c1ff; font-size: 12px; text-align: left;
+  width: 100%; display: flex; align-items: center; gap: 2px; margin-bottom: 8px;
+  padding: 0 4px 0 0; border-radius: 9px; background: rgba(157, 140, 255, 0.07);
+  border: 1px dashed rgba(157, 140, 255, 0.35); color: #c9c1ff; font-size: 12px;
   transition: 0.15s;
 }
-.suggest:hover:not(:disabled) { background: rgba(157, 140, 255, 0.13); }
-.suggest:disabled { opacity: 0.4; cursor: not-allowed; }
+.suggest:hover { background: rgba(157, 140, 255, 0.13); }
+.sg-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px;
+  padding: 7px 4px 7px 10px; border: none; border-radius: 9px 0 0 9px; background: transparent;
+  color: inherit; font-size: 12px; text-align: left; cursor: pointer;
+}
+.suggest.disabled .sg-main { opacity: 0.4; cursor: not-allowed; }
+.sg-close {
+  flex: none; width: 22px; height: 22px; display: grid; place-items: center; padding: 0;
+  border: none; border-radius: 6px; background: transparent; color: var(--dim); transition: 0.14s;
+}
+.sg-close svg { width: 9px; height: 9px; }
+.sg-close:hover { background: rgba(248, 113, 113, 0.16); color: #ffb4b4; }
 .sg-label { flex: none; color: var(--dim); font-size: 11px; }
-.sg-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sg-arrow { width: 12px; height: 12px; flex: none; opacity: 0.7; }
 .suggest .icon-svg { flex: none; }
 
