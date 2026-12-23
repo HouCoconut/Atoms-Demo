@@ -2,11 +2,9 @@
 import { computed, ref } from 'vue'
 import { state, activeVersion, setActiveVersion, simulateIncident, previewSrc, openDrawer } from '../store'
 
-const device = ref('desktop')
 const refreshKey = ref(0)
-const mobileFrame = computed(() => device.value === 'mobile')
 const src = computed(() => previewSrc(activeVersion.value))
-const iframeKey = computed(() => (activeVersion.value ? activeVersion.value.id + ':' + refreshKey.value + ':' + device.value : 'none'))
+const iframeKey = computed(() => (activeVersion.value ? activeVersion.value.id + ':' + refreshKey.value : 'none'))
 
 function refresh() {
   refreshKey.value++
@@ -55,15 +53,6 @@ function openNew() {
 
       <span class="flex" />
 
-      <div class="device-toggle" role="group" title="预览尺寸">
-        <button :class="{ on: device === 'desktop' }" title="桌面" @click="device = 'desktop'">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M6 13.5h4M8 11v2.5"/></svg>
-        </button>
-        <button :class="{ on: device === 'mobile' }" title="手机" @click="device = 'mobile'">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="2" width="7" height="12" rx="1.8"/><path d="M7.2 12h1.6"/></svg>
-        </button>
-      </div>
-
       <button class="btn sm repair" :disabled="!state.versions.length || state.running" title="向当前版本上报一条模拟运行时错误，触发 Verifier 与 Alex 真实自动修复" @click="simulateIncident">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5l1.1 2.4 2.6.3-1.9 1.8.5 2.6L8 8.3 5.7 9.6l.5-2.6L4.3 5.2l2.6-.3L8 2.5z"/><path d="M3 13.5h10"/></svg>
         演示自修复
@@ -78,11 +67,7 @@ function openNew() {
 
     <div class="stage">
       <template v-if="activeVersion">
-        <div class="frame" :class="{ mobile: mobileFrame }">
-          <div class="browser-bar">
-            <span class="lights"><i></i><i></i><i></i></span>
-            <span class="url mono">preview.local/{{ state.project?.name }} · {{ activeVersion.label }}</span>
-          </div>
+        <div class="frame">
           <iframe
             :key="iframeKey"
             :src="src"
@@ -125,15 +110,6 @@ function openNew() {
 .ver-select select:focus { border-color: rgba(157, 140, 255, 0.5); }
 .sel-ic { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); width: 12px; height: 12px; color: var(--dim); pointer-events: none; }
 
-.device-toggle { flex: none; display: inline-flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 2px; gap: 2px; }
-.device-toggle button {
-  width: 26px; height: 24px; border: none; border-radius: 6px; background: transparent; color: var(--dim);
-  display: grid; place-items: center;
-}
-.device-toggle button svg { width: 13px; height: 13px; }
-.device-toggle button.on { background: var(--panel-3); color: var(--text); }
-.device-toggle button:hover:not(.on) { color: var(--sub); }
-
 .drawer-btns { flex: none; display: inline-flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 2px; gap: 2px; }
 .drawer-btns button {
   height: 24px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--dim);
@@ -168,14 +144,6 @@ function openNew() {
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
   transition: 0.2s;
 }
-.frame.mobile { flex: none; width: 372px; max-width: 100%; margin: 0 auto; }
-.browser-bar {
-  flex: none; height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px;
-  background: #14161c; border-bottom: 1px solid #1f2330;
-}
-.lights { display: inline-flex; gap: 5px; }
-.lights i { width: 7px; height: 7px; border-radius: 50%; background: #2c3242; display: block; }
-.url { font-size: 10px; color: #6c7488; background: #0d0f14; border: 1px solid #1f2330; border-radius: 5px; padding: 2px 8px; flex: 1; text-align: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 iframe { flex: 1; width: 100%; border: none; background: #fff; min-height: 0; }
 
 .empty { margin: auto; max-width: 420px; text-align: center; padding: 20px; }
@@ -195,7 +163,6 @@ iframe { flex: 1; width: 100%; border: none; background: #fff; min-height: 0; }
 }
 @media (max-width: 900px) {
   .repair { padding: 0 8px; }
-  .frame.mobile { width: 320px; }
 }
 @media (max-width: 860px) {
   .tb-title, .repair { display: none; }
