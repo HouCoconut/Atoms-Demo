@@ -55,7 +55,7 @@ function exportActive() {
   width: 184px; flex: none; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column; gap: 10px;
   padding: 14px 12px 16px;
-  border-right: 1px solid var(--line); background: #0c0e13;
+  background: #131722;
 }
 .brand {
   display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
