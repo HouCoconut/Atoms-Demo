@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import cache
 from .agents.mike import MikeError, run_mike
-from .schemas import GeoPoint, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
+from .schemas import GeoPoint, LocationConfirm, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
 from .services import geo as geo_svc
 from .services import runs as svc
 from .services import turns as turn_svc
@@ -108,6 +108,41 @@ async def post_message(project_id: uuid.UUID, body: MessageCreate, background: B
 @router.get("/projects/{project_id}/events")
 async def project_events(project_id: uuid.UUID, after: int = 0, limit: int = 500) -> dict:
     return {"items": await svc.list_events(project_id, after=after, limit=limit)}
+
+
+# ---------------- 位置确认卡片（对话流内确认位置） ----------------
+
+@router.post("/projects/{project_id}/location/request")
+async def location_request(project_id: uuid.UUID) -> dict:
+    """在对话流中放置一张位置确认卡片（已有进行中的卡片则复用）。"""
+    try:
+        return await turn_svc.request_location_card(project_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+
+
+@router.post("/location-cards/{card_id}/confirm")
+async def location_confirm(card_id: uuid.UUID, body: LocationConfirm, request: Request, background: BackgroundTasks) -> dict:
+    """确认位置：ip=使用当前城市（IP 估算）/ gps=浏览器精确定位 / manual=手动输入 / skip=不用了。
+
+    若卡片绑定了一条用户消息，确认后后台带着位置（或跳过标记）重新执行该消息的轮次。
+    """
+    try:
+        res = await turn_svc.confirm_location(card_id, body, _client_ip(request))
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+    replay = res.pop("replay", None)
+    if replay:
+        background.add_task(
+            turn_svc.execute_turn,
+            uuid.UUID(replay["turn_id"]),
+            uuid.UUID(replay["project_id"]),
+            uuid.UUID(replay["message_id"]),
+            replay["content"],
+            replay["location"],
+            replay["skip_location"],
+        )
+    return {**res, "replaying": bool(replay)}
 
 
 def _sse(event: dict) -> str:

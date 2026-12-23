@@ -20,15 +20,21 @@ class ReplyError(RuntimeError):
     """回复生成失败（模型/搜索接口/超时）。"""
 
 
-def _location_note(location: str | None) -> str:
-    """把用户位置写进 system prompt；未知时也明确说明，避免模型拿历史对话里的城市当作用户所在地。"""
+def _location_note(location: str | None, declined: bool = False) -> str:
+    """把用户位置写进 system prompt；未知/已跳过时明确说明，避免模型拿历史对话里的城市当作用户所在地。"""
     if location:
         return (
             f"\n\n【用户当前位置】{location}（来自浏览器定位或 IP 估算）。"
             "当用户说「我这里 / 我这边 / 本地 / 附近」时指的就是这里；涉及本地天气、本地资讯等请直接使用该位置，不要再反问城市。"
         )
+    if declined:
+        return (
+            "\n\n【用户当前位置】用户已明确选择不提供位置。"
+            "即使历史对话或搜索结果里出现过某个城市，也不要把它当作用户所在地，不要替用户假定城市去回答本地天气、本地资讯等；"
+            "遇到依赖位置的问题（如「我这里天气」），先简短说明不知道用户所在城市，请其告知城市名（或说明取决于所在城市），不要直接给出某个城市的具体信息。"
+        )
     return (
-        "\n\n【用户当前位置】未知（用户未授权定位）。"
+        "\n\n【用户当前位置】未知（尚未确认）。"
         "如果用户说「我这里 / 本地 / 附近」但没说城市，先说明不知道其所在城市并请用户告知城市名；不要把历史对话里的城市当作用户所在地。"
     )
 
@@ -46,6 +52,13 @@ def _build_llm(temperature: float) -> ChatDeepSeek:
         max_retries=2,
         request_timeout=45,
     )
+
+
+def _filter_history(history: list[str], location_declined: bool) -> list[str]:
+    """用户明确跳过位置确认时，不把历史里的助手回答喂给模型，避免它沿用之前回答里出现过的城市。"""
+    if not location_declined:
+        return history
+    return [item for item in history if item.startswith("user: ")]
 
 
 def _history_messages(history: list[str], limit: int = 4) -> list:
@@ -72,11 +85,20 @@ def _text_of(content: Any) -> str:
 
 
 async def _generate(
-    system_prompt: str, message: str, history: list[str], temperature: float = 0.4, location: str | None = None
+    system_prompt: str,
+    message: str,
+    history: list[str],
+    temperature: float = 0.4,
+    location: str | None = None,
+    location_declined: bool = False,
 ) -> ReplyResult:
     s = get_settings()
     llm = _build_llm(temperature)
-    msgs = [SystemMessage(content=system_prompt + _location_note(location)), *_history_messages(history), HumanMessage(content=message)]
+    msgs = [
+        SystemMessage(content=system_prompt + _location_note(location, location_declined)),
+        *_history_messages(_filter_history(history, location_declined)),
+        HumanMessage(content=message),
+    ]
     t0 = time.perf_counter()
     last_error = ""
     for _ in range(2):
@@ -105,14 +127,22 @@ async def _generate(
     raise ReplyError(f"回复生成失败（已重试）：{last_error}")
 
 
-async def chat_reply(message: str, history: list[str] | None = None, location: str | None = None) -> ReplyResult:
+async def chat_reply(
+    message: str, history: list[str] | None = None, location: str | None = None, location_declined: bool = False
+) -> ReplyResult:
     """咨询/闲聊：基于模型已有知识如实回答。"""
-    return await _generate(CHAT_SYSTEM_PROMPT, message, history or [], temperature=0.4, location=location)
+    return await _generate(
+        CHAT_SYSTEM_PROMPT, message, history or [], temperature=0.4, location=location, location_declined=location_declined
+    )
 
 
-async def clarify_reply(message: str, history: list[str] | None = None, location: str | None = None) -> ReplyResult:
+async def clarify_reply(
+    message: str, history: list[str] | None = None, location: str | None = None, location_declined: bool = False
+) -> ReplyResult:
     """意图不明确：反问一句澄清。"""
-    return await _generate(CLARIFY_SYSTEM_PROMPT, message, history or [], temperature=0.5, location=location)
+    return await _generate(
+        CLARIFY_SYSTEM_PROMPT, message, history or [], temperature=0.5, location=location, location_declined=location_declined
+    )
 
 
 # ---------------- DeepSeek 联网搜索（Chat Completions + deepseek_web_search 服务端工具） ----------------
@@ -174,7 +204,9 @@ def _collect_tools(message: dict[str, Any], max_sources: int) -> tuple[list[dict
     return sources[:max_sources], queries[:4], tools
 
 
-async def web_search_reply(message: str, history: list[str] | None = None, location: str | None = None) -> ReplyResult:
+async def web_search_reply(
+    message: str, history: list[str] | None = None, location: str | None = None, location_declined: bool = False
+) -> ReplyResult:
     """联网查询：调用 DeepSeek 服务端工具 deepseek_web_search（非思考模式），返回带来源的回答。"""
     s = get_settings()
     if not s.deepseek_api_key:
@@ -183,10 +215,10 @@ async def web_search_reply(message: str, history: list[str] | None = None, locat
     today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     system = (
         f"{SEARCH_SYSTEM_PROMPT}\n\n今天日期：{today}（北京时间）。涉及「最近/本周/今天」等相对时间时以这个日期为准。"
-        + _location_note(location)
+        + _location_note(location, location_declined)
     )
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
-    for item in (history or [])[-4:]:
+    for item in _filter_history(list(history or []), location_declined)[-4:]:
         role, sep, content = item.partition(": ")
         if not sep:
             continue

@@ -73,6 +73,26 @@ def post_message(project_id: str, content: str, timeout: float = 10.0) -> dict:
         raise AssertionError((r.status_code, r.text))
 
 
+def wait_location_card(
+    project_id: str, message_id: str | None = None, status: str = "pending", timeout: float = 45.0
+) -> dict:
+    """等待对话流中的位置确认卡片（role='card' & meta.type=='location'）进入指定状态。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        detail = httpx.get(f"{BASE}/api/projects/{project_id}", timeout=10).json()
+        for m in detail["messages"]:
+            meta = m.get("meta") or {}
+            if m["role"] != "card" or meta.get("type") != "location":
+                continue
+            if meta.get("status") != status:
+                continue
+            if message_id and meta.get("message_id") != message_id:
+                continue
+            return {"message": m, "detail": detail}
+        time.sleep(0.4)
+    raise TimeoutError(f"项目 {project_id} 未在 {timeout}s 内出现 {status} 的位置确认卡片")
+
+
 def wait_assistant(project_id: str, after_count: int, timeout: float = 70.0) -> tuple[dict, dict]:
     """等待 assistant 消息数量超过 after_count，返回 (该条 assistant 消息, 项目详情)。"""
     deadline = time.time() + timeout
@@ -247,6 +267,63 @@ def main() -> None:
     assert (user_msg["meta"] or {}).get("location", {}).get("label") == "浙江省杭州市", user_msg["meta"]
     assert '"lat"' not in json.dumps(user_msg["meta"], ensure_ascii=False), "消息 meta 不应保存原始坐标"
     print("[11] geolocation ok:", g["label"], "| ip:", ipg.status_code, "| 回复:", msg["content"][:36].replace("\n", " "), "…")
+
+    # 12) 位置确认卡片：位置类提问先出卡片 → 确认/跳过后重放原消息；新消息使旧卡片过期；面板主动设置位置
+    pid5 = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 位置确认卡片"}, timeout=10).json()["id"]
+    turn = post_message(pid5, "今天我这里天气怎么样？")
+    card = wait_location_card(pid5, turn["message_id"], "pending")
+    card_id = card["message"]["id"]
+    meta = card["message"]["meta"]
+    assert meta.get("text") == "今天我这里天气怎么样？" and meta.get("status") == "pending", meta
+    assert not [m for m in card["detail"]["messages"] if m["role"] == "assistant"], "出卡片时不应已有助手回复"
+    assert not card["detail"]["runs"], "位置确认卡片不应创建 run"
+    r = httpx.post(f"{BASE}/api/location-cards/{card_id}/confirm", json={"action": "manual", "label": "北京"}, timeout=15)
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["status"] == "resolved" and (res["location"] or {}).get("label") == "北京", res
+    assert res["replaying"] is True, res
+    msg, detail = wait_assistant(pid5, 0)
+    assert (msg["meta"] or {}).get("intent") == "search" and "北京" in msg["content"], msg
+    u = [m for m in detail["messages"] if m["role"] == "user" and m["id"] == turn["message_id"]][0]
+    assert (u["meta"] or {}).get("location", {}).get("label") == "北京", u["meta"]
+    print("[12a] location card → manual ok:", msg["content"][:36].replace("\n", " "), "…")
+
+    turn = post_message(pid5, "后天我这里会降温吗？")
+    card = wait_location_card(pid5, turn["message_id"], "pending")
+    r = httpx.post(f"{BASE}/api/location-cards/{card['message']['id']}/confirm", json={"action": "skip"}, timeout=15)
+    assert r.status_code == 200 and r.json()["status"] == "skipped" and r.json()["replaying"], r.text
+    msg, detail = wait_assistant(pid5, 1)
+    assert (msg["meta"] or {}).get("intent") in ("search", "chat", "clarify"), msg["meta"]
+    assert any(k in msg["content"] for k in ("城市", "？", "?")), msg["content"]
+    u = [m for m in detail["messages"] if m["role"] == "user" and m["id"] == turn["message_id"]][0]
+    assert not (u["meta"] or {}).get("location"), "跳过时不应写入位置"
+    assert httpx.post(f"{BASE}/api/location-cards/{card['message']['id']}/confirm", json={"action": "skip"}, timeout=10).status_code == 409
+    print("[12b] location card → skip ok:", msg["content"][:36].replace("\n", " "), "…")
+
+    # 面板「设置位置」：无绑定消息的卡片，确认后只更新位置，不重放任何消息
+    r = httpx.post(f"{BASE}/api/projects/{pid5}/location/request", timeout=10)
+    assert r.status_code == 200, r.text
+    free_card = r.json()
+    assert not (free_card.get("meta") or {}).get("message_id"), free_card
+    r = httpx.post(
+        f"{BASE}/api/location-cards/{free_card['id']}/confirm", json={"action": "manual", "label": "上海市"}, timeout=15
+    )
+    assert r.status_code == 200 and r.json()["status"] == "resolved" and not r.json()["replaying"], r.text
+    assert r.json()["location"]["label"] == "上海市", r.json()
+    assert len([m for m in httpx.get(f"{BASE}/api/projects/{pid5}", timeout=10).json()["messages"] if m["role"] == "assistant"]) == 2
+    print("[12c] location panel ok →", r.json()["location"]["label"])
+
+    # 待确认卡片遇到新消息 → 过期，不能再确认
+    turn = post_message(pid5, "我这里明天下不下雨？")
+    old = wait_location_card(pid5, turn["message_id"], "pending")
+    post_message(pid5, "推荐一部好看的科幻电影")
+    wait_assistant(pid5, 2)
+    wait_location_card(pid5, turn["message_id"], "expired")
+    r = httpx.post(f"{BASE}/api/location-cards/{old['message']['id']}/confirm", json={"action": "ip"}, timeout=10)
+    assert r.status_code == 409, (r.status_code, r.text)
+    ev_types = [e["type"] for e in httpx.get(f"{BASE}/api/projects/{pid5}/events", timeout=10).json()["items"]]
+    assert "card.location" in ev_types, f"缺少 card.location 事件: {ev_types}"
+    print("[12d] location card expire ok")
 
     stop.set()
     print("\nALL PASSED")

@@ -66,44 +66,32 @@ export const activeVersion = computed(
 
 export const busy = computed(() => state.running || state.thinking)
 
-/* ---------------- 地理位置（浏览器定位 → IP 估算兜底） ---------------- */
+/* ---------------- 地理位置（在对话流卡片中确认，不直接弹浏览器授权） ---------------- */
 
 const GEO_KEY = 'atoms.geo'
-const GEO_DENIED_KEY = 'atoms.geoDenied'
-const GEO_FRESH_MS = 12 * 3600 * 1000
 
 export const geo = reactive({
-  status: 'idle', // idle | requesting | ok(精确) | ip(近似) | none
   label: '',
   city: '',
   lat: null,
   lon: null,
-  source: '', // gps | ip
+  source: '', // gps | ip | manual
   ts: 0,
-  denied: false, // 浏览器定位权限被拒绝（持久化，避免反复弹窗）
-  tried: false, // 本次页面生命周期内是否已尝试过浏览器定位
 })
 
 function initGeoCache() {
   try {
     const raw = JSON.parse(localStorage.getItem(GEO_KEY) || 'null')
-    const hasPlace = raw && (raw.lat != null || raw.label || raw.city)
-    if (hasPlace && Date.now() - (raw.ts || 0) < GEO_FRESH_MS) {
+    if (raw && (raw.label || raw.city)) {
       Object.assign(geo, {
-        status: raw.source === 'ip' ? 'ip' : 'ok',
         label: raw.label || '',
         city: raw.city || '',
         lat: raw.lat ?? null,
         lon: raw.lon ?? null,
-        source: raw.source || 'gps',
-        ts: raw.ts,
+        source: raw.source || 'ip',
+        ts: raw.ts || 0,
       })
     }
-  } catch {
-    /* ignore */
-  }
-  try {
-    geo.denied = localStorage.getItem(GEO_DENIED_KEY) === '1'
   } catch {
     /* ignore */
   }
@@ -112,7 +100,7 @@ initGeoCache()
 
 function saveGeoCache() {
   try {
-    if (geo.lat == null && !geo.label && !geo.city) return
+    if (!geo.label && !geo.city) return
     localStorage.setItem(
       GEO_KEY,
       JSON.stringify({ label: geo.label, city: geo.city, lat: geo.lat, lon: geo.lon, source: geo.source, ts: geo.ts }),
@@ -122,17 +110,32 @@ function saveGeoCache() {
   }
 }
 
-function markDenied(denied) {
-  geo.denied = denied
+/** 取消定位：清掉已确认的位置（之后的本地类提问会重新在对话里请你确认） */
+export function clearGeo() {
+  Object.assign(geo, { label: '', city: '', lat: null, lon: null, source: '', ts: 0 })
   try {
-    localStorage.setItem(GEO_DENIED_KEY, denied ? '1' : '0')
+    localStorage.removeItem(GEO_KEY)
+    localStorage.removeItem('atoms.geoDenied')
   } catch {
     /* ignore */
   }
 }
 
-/** 浏览器精确定位（需要安全上下文 + 用户授权），失败返回错误码：1=拒绝 2=不可用 3=超时 */
-function browserPosition() {
+function applyGeo(loc) {
+  if (!loc || !(loc.label || loc.city)) return
+  Object.assign(geo, {
+    label: loc.label || loc.city,
+    city: loc.city || '',
+    lat: loc.lat ?? null,
+    lon: loc.lon ?? null,
+    source: loc.source || 'ip',
+    ts: Date.now(),
+  })
+  saveGeoCache()
+}
+
+/** 浏览器精确定位：只在用户点击「浏览器精确定位」后调用（浏览器此时才会弹授权）。失败返回错误码：1=拒绝 2=不可用 3=超时 */
+export function requestBrowserPosition() {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve({ ok: false, code: 2 })
     let settled = false
@@ -146,7 +149,7 @@ function browserPosition() {
       navigator.geolocation.getCurrentPosition(
         (p) => done({ ok: true, lat: p.coords.latitude, lon: p.coords.longitude }),
         (e) => done({ ok: false, code: (e && e.code) || 2 }),
-        { enableHighAccuracy: false, timeout: 8000, maximumAge: 10 * 60 * 1000 },
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 10 * 60 * 1000 },
       )
     } catch {
       done({ ok: false, code: 2 })
@@ -154,72 +157,82 @@ function browserPosition() {
   })
 }
 
-let locatePromise = null
+/** 对话流中的位置确认卡片（消息驱动；status: pending | resolved | skipped | expired） */
+function toLocationCard(m) {
+  const meta = m.meta || {}
+  return reactive({
+    id: m.id,
+    kind: 'location',
+    status: meta.status || 'pending',
+    text: meta.text || '',
+    messageId: meta.message_id || null,
+    location: meta.location || null,
+    input: '',
+    busy: false,
+    error: '',
+  })
+}
 
-/**
- * 获取当前位置：浏览器定位（经纬度 → 后端反查城市）→ 被拒/不可用时退回服务端按 IP 估算城市。
- * force=true 用于点击定位胶囊时强制重新获取（忽略缓存与历史拒绝）。
- */
-export async function locate(force = false) {
-  const hasPlace = geo.lat != null || geo.label || geo.city
-  const fresh = hasPlace && Date.now() - geo.ts < GEO_FRESH_MS
-  if (!force && fresh && (geo.source === 'gps' || geo.denied || geo.tried)) return geo
-  if (locatePromise) return locatePromise
-  locatePromise = (async () => {
-    try {
-      // 1) 浏览器定位
-      if (force || (!geo.denied && !geo.tried)) {
-        geo.tried = true
-        geo.status = 'requesting'
-        const pos = await browserPosition()
-        if (pos.ok) {
-          let info = null
-          try {
-            info = await api(`/geo/reverse?lat=${pos.lat}&lon=${pos.lon}`)
-          } catch {
-            /* 反查失败仍保留坐标，由消息接口再解析 */
-          }
-          Object.assign(geo, {
-            status: 'ok',
-            lat: pos.lat,
-            lon: pos.lon,
-            label: info?.label || '',
-            city: info?.city || '',
-            source: 'gps',
-            ts: Date.now(),
-          })
-          markDenied(false)
-          saveGeoCache()
-          return geo
-        }
-        if (pos.code === 1) markDenied(true)
+function upsertLocationCard(m) {
+  const meta = m.meta || {}
+  let card = state.items.find((i) => i.kind === 'location' && i.id === m.id)
+  if (card) {
+    if (meta.status) card.status = meta.status
+    card.location = meta.location || null
+    return card
+  }
+  card = toLocationCard(m)
+  state.items.push(card)
+  return card
+}
+
+/** 从定位胶囊发起：在对话流里放一张位置确认卡片（已有待确认的卡片则复用） */
+export async function requestLocationCard() {
+  if (!state.project?.id) return null
+  const existing = state.items.find((i) => i.kind === 'location' && i.status === 'pending')
+  if (existing) return existing
+  state.error = ''
+  try {
+    const m = await api(`/projects/${state.project.id}/location/request`, { method: 'POST' })
+    return m && m.id ? upsertLocationCard(m) : null
+  } catch (err) {
+    state.error = `无法发起位置确认：${err.message}`
+    return null
+  }
+}
+
+/** 提交位置确认卡片里的选择：{action:'ip'} | {action:'gps',lat,lon} | {action:'manual',label} | {action:'skip'} */
+export async function confirmLocation(card, payload) {
+  if (!card || card.busy) return
+  card.busy = true
+  card.error = ''
+  try {
+    const res = await api(`/location-cards/${card.id}/confirm`, { method: 'POST', body: payload })
+    card.status = res.status
+    card.location = res.location || null
+    if (res.location) {
+      // 浏览器定位的经纬度只在本地保存（服务端只落城市级信息）
+      if (payload.action === 'gps' && payload.lat != null && payload.lon != null) {
+        res.location.lat = payload.lat
+        res.location.lon = payload.lon
       }
-      // 2) 兜底：服务端按 IP 估算（城市级，可能没有经纬度）
-      try {
-        const info = await api('/geo/ip')
-        if (info && info.resolved !== false && (info.city || info.label)) {
-          Object.assign(geo, {
-            status: 'ip',
-            lat: info.lat ?? null,
-            lon: info.lon ?? null,
-            label: info.label || info.city,
-            city: info.city || '',
-            source: 'ip',
-            ts: Date.now(),
-          })
-          saveGeoCache()
-          return geo
-        }
-      } catch {
-        /* ignore */
-      }
-      if (!hasPlace) geo.status = 'none'
-      return geo
-    } finally {
-      locatePromise = null
+      applyGeo(res.location)
     }
-  })()
-  return locatePromise
+    if (res.replaying) {
+      state.thinking = true
+      state.thinkStage = 'routing'
+    }
+  } catch (err) {
+    const msg = err.message || '操作失败，请重试'
+    if (/已失效|已处理/.test(msg)) {
+      card.status = 'expired'
+      card.error = ''
+    } else {
+      card.error = msg
+    }
+  } finally {
+    card.busy = false
+  }
 }
 
 /* ---------------- 基础设施 ---------------- */
@@ -377,6 +390,19 @@ function applyEvent(ev) {
         state.thinkStage = ''
         if (state.items.some((i) => i.kind === 'assistant' && i.id === m.id)) break
         state.items.push(toAssistantItem(m))
+      } else if (m.role === 'card' && m.meta && m.meta.type === 'location') {
+        // 对话流中的位置确认卡片（等待用户选择，不再有「思考中」占位）
+        state.thinking = false
+        state.thinkStage = ''
+        upsertLocationCard(m)
+      }
+      break
+    }
+    case 'card.location': {
+      const card = state.items.find((i) => i.kind === 'location' && i.id === p.card_id)
+      if (card) {
+        if (p.status) card.status = p.status
+        card.location = p.location || null
       }
       break
     }
@@ -559,12 +585,14 @@ async function loadProject(pid) {
     runById[r.id] = run
   }
 
-  // 按消息时间线重组：用户气泡 + 助手回复 + 携带 Plan 的 run 卡片
+  // 按消息时间线重组：用户气泡 + 助手回复 + 位置确认卡片 + 携带 Plan 的 run 卡片
   for (const m of proj.messages || []) {
     if (m.role === 'user') {
       state.items.push({ id: m.id, kind: 'user', text: m.content })
     } else if (m.role === 'assistant') {
       state.items.push(toAssistantItem(m))
+    } else if (m.role === 'card' && m.meta && m.meta.type === 'location') {
+      state.items.push(toLocationCard(m))
     } else if (m.role === 'card' && m.meta && m.meta.type === 'plan' && runById[m.meta.run_id]) {
       const run = runById[m.meta.run_id]
       const plan = m.meta.plan || {}
@@ -579,6 +607,8 @@ async function loadProject(pid) {
   }
 
   state.view = 'workspace'
+  state.thinking = false
+  state.thinkStage = ''
   refreshRunning()
   openStream(pid)
 }
@@ -608,7 +638,7 @@ export async function sendMessage(rawText) {
   }
   state.mobileTab = 'chat'
   state.thinking = true
-  state.thinkStage = 'locating'
+  state.thinkStage = 'routing'
   try {
     if (!state.project?.id) {
       const proj = await api('/projects', { method: 'POST', body: { name: deriveName(text) } })
@@ -616,29 +646,18 @@ export async function sendMessage(rawText) {
       persistProject(proj.id)
       openStream(proj.id)
     }
-    // 附带当前位置（浏览器定位优先，失败退回 IP 城市估算）；拿不到位置也不阻塞发送
-    let g = null
-    try {
-      g = await locate()
-    } catch {
-      /* ignore */
-    }
-    state.thinkStage = 'routing'
-    state.thinking = true
+    // 只附带「用户已在对话中确认过」的位置；没有位置时后端会在对话流里发位置确认卡片，不会直接弹浏览器授权
     const body = { content: text }
-    if (g && g.source === 'gps' && g.lat != null && g.lon != null) {
-      body.location = { lat: g.lat, lon: g.lon, source: 'gps' }
-    } else if (g && (g.label || g.city)) {
-      body.location = {
-        source: 'ip',
-        label: g.label || g.city,
-        city: g.city || undefined,
-        ...(g.lat != null && g.lon != null ? { lat: g.lat, lon: g.lon } : {}),
+    if (geo.label || geo.city) {
+      if (geo.lat != null && geo.lon != null && geo.source === 'gps') {
+        body.location = { lat: geo.lat, lon: geo.lon, source: 'gps' }
+      } else if (geo.source === 'manual') {
+        body.location = { source: 'manual', label: geo.label || geo.city, city: geo.city || undefined }
+      } else {
+        body.location = { source: 'ip', label: geo.label || geo.city, city: geo.city || undefined }
       }
-    } else if (g && g.lat != null && g.lon != null) {
-      body.location = { lat: g.lat, lon: g.lon, source: 'gps' }
     }
-    // 后端先落库并做意图识别：run.created / message.created(assistant) / message.failed 经 SSE 回来再更新视图
+    // 后端先落库并做意图识别：run.created / message.created(assistant/位置卡片) / message.failed 经 SSE 回来再更新视图
     await api(`/projects/${state.project.id}/messages`, { method: 'POST', body })
   } catch (err) {
     state.thinking = false

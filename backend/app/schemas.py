@@ -120,16 +120,29 @@ class RouteDecision(BaseModel):
         max_length=3,
         description="仅 search 时填写 1-3 个简洁检索词（保留关键实体与时间）；其它意图必须为空数组",
     )
+    needs_location: bool = Field(
+        default=False,
+        description="答案是否依赖用户当前所在位置（如「我这里天气」「附近有什么好吃的」）且上下文里用户位置未知；位置已知或与位置无关时为 false",
+    )
 
 
 class GeoPoint(BaseModel):
-    """前端上报的位置：浏览器定位给经纬度（source=gps）；IP 估算只给城市标签（source=ip，可无经纬度）。"""
+    """前端上报的位置：浏览器定位给经纬度（source=gps）；IP 估算/手动输入只给城市标签（source=ip/manual）。"""
 
     lat: float | None = Field(default=None, ge=-90, le=90, description="纬度（gps 定位时必填）")
     lon: float | None = Field(default=None, ge=-180, le=180, description="经度（gps 定位时必填）")
-    source: Literal["gps", "ip"] = Field(default="gps", description="gps=浏览器定位，ip=IP 估算")
-    label: str | None = Field(default=None, max_length=60, description="前端已解析的城市标签（IP 估算时直接给出，如「浙江省杭州市」）")
-    city: str | None = Field(default=None, max_length=40, description="城市名（IP 估算时可选）")
+    source: Literal["gps", "ip", "manual"] = Field(default="gps", description="gps=浏览器定位，ip=IP 估算，manual=用户手动输入城市")
+    label: str | None = Field(default=None, max_length=60, description="前端已解析的城市标签（IP 估算/手动输入时直接给出，如「浙江省杭州市」）")
+    city: str | None = Field(default=None, max_length=40, description="城市名（可选）")
+
+
+class LocationConfirm(BaseModel):
+    """对话流位置确认卡片的操作：ip=使用当前城市（IP 估算）/ gps=浏览器精确定位 / manual=手动输入城市 / skip=不用了。"""
+
+    action: Literal["ip", "gps", "manual", "skip"]
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    label: str | None = Field(default=None, max_length=40)
 
 
 class RouterRequest(BaseModel):
@@ -138,6 +151,7 @@ class RouterRequest(BaseModel):
     has_app: bool = Field(default=False, description="当前项目是否已有生成过的版本（有版本时的修改诉求优先 build）")
     history: list[str] = Field(default_factory=list, description="最近对话（role: content 形式）")
     location: str | None = Field(default=None, description="用户当前位置的中文标签，如「浙江省杭州市」；未知为空")
+    location_declined: bool = Field(default=False, description="用户已明确跳过位置确认：本次不得再请求位置，needs_location 必须为 false")
 
 
 class ReplyResult(BaseModel):

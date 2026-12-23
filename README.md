@@ -11,7 +11,7 @@
 ```
 frontend/                   Vue 3 + Vite 工作台（真实 /api + SSE 驱动）
   src/store.js              状态 + API 调用 + EventSource 事件归约 + 预览错误桥接
-  src/components/           TopBar / WelcomeView / ChatPanel / RunCard / PreviewPanel / SidePanel
+  src/components/           TopBar / WelcomeView / ChatPanel / RunCard / LocationCard / PreviewPanel / SidePanel
 backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/main.py               lifespan 初始化 PG（建表）+ Redis；CORS；/health
   app/api.py                /api 路由 + /preview 静态产物路由（注入运行时错误上报脚本）
@@ -48,7 +48,7 @@ npm run build                     # 产物在 frontend/dist
 # 3) 冒烟脚本（后端目录下）
 python scripts/test_mike.py "做一个极简待办应用"
 python scripts/test_alex.py create
-python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自修复→修改→回滚→取消
+python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自修复→修改→回滚→取消；意图路由与位置确认卡片
 ```
 
 ## 已实现的能力（全部走真实后端）
@@ -59,7 +59,13 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - `chat`：建站 / 产品 / 技术咨询 → 模型如实回答（不确定就明说），纯文本 ≤180 字
   - `search`：新闻、价格、行情等实时信息 → 调用 DeepSeek 服务端联网搜索工具 `deepseek_web_search`（非思考模式），回答下方附来源列表（站点 + 标题，可点击）
   - `clarify`：消息含糊或缺关键信息 → 反问一句并给出 2–3 个选项让用户补充；同一会话里聊天、搜索、建站可自由切换
-- **地理位置（「我这里」类查询）**：发送消息时自动附带当前位置——优先浏览器定位（`navigator.geolocation`，经纬度经后端反查成中文城市），被拒绝/不可用时退回服务端按 IP 估算城市（标注「近似」）；位置只以城市级信息写入消息 `meta`，不保存原始坐标。Router 与对话/搜索模型都会收到「用户当前位置」，例如「今天我这里天气怎么样？」会直接检索并回答 `杭州今天…` 而不是反问城市；输入框左下角的定位胶囊显示当前状态（绿色=精确定位、黄色=IP 近似、灰色=未开启），点击可重新定位
+- **地理位置（「我这里」类查询，对话流卡片确认）**：不在发送消息时自动弹浏览器授权框，也不会在用户未确认时附带位置。流程是：
+  - 发送普通消息 → Router 判断 `needs_location`（问题依赖用户所在位置，如「今天我这里天气怎么样？」，且尚无已确认位置、用户未跳过）→ 后端在对话流中写入一张**位置确认卡片**（`messages.role='card', meta.type='location'`，SSE `message.created`），本轮结束、不创建 run、不调用任何定位 API
+  - 用户在卡片里选择：**使用当前城市**（服务端按客户端 IP 估算，仅到城市，不弹浏览器授权，标注「基于 IP 估算」）/ **浏览器精确定位**（只在点这个按钮时才调用 `navigator.geolocation`，经纬度经 `/api/geo/reverse` 反查中文城市）/ **手动输入城市** / **不用了**（本次不提供位置，重放时 Router 收到 `location_declined`，回复不会假定你的城市）
+  - 确认或跳过后，后端用同一 `message_id` 自动重放原消息继续路由（带位置则直接回答 `杭州今天…`；跳过则说明不知道你所在城市并请告知城市名）
+  - 位置只以城市级信息 `{label, city, province, country, source}` 写入消息 `meta.location`，不保存原始坐标（浏览器定位的经纬度只留在前端本地缓存）
+  - 输入框左下角的定位胶囊：未设置显示「设置位置」；已确认时绿色（浏览器精确定位）或黄色（`· 近似` IP 估算 / `· 手动`），点击胶囊可重新设置（在对话流中放一张「设置当前位置」卡片，不重放消息），点击胶囊旁的 **×** 可**取消定位**（清除本地缓存，之后的本地类提问会再次请你确认）
+  - 新的用户消息会让尚未处理的位置卡片自动过期（`expired`），过期/已处理的卡片不能再提交（409）
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
 - **Verifier 校验**：确定性静态检查（HTML 结构、script/style 配对、受限存储 API、外部资源）；预览 iframe 注入脚本捕获 `error` 与 `unhandledrejection`，经 `postMessage` 上报后端
@@ -74,7 +80,8 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 
 | SSE 事件 | 前端表现 |
 | --- | --- |
-| `message.created` | `role=user` → 用户气泡；`role=assistant` → 助手回复气泡（含意图标签、联网搜索的来源列表） |
+| `message.created` | `role=user` → 用户气泡；`role=assistant` → 助手回复气泡（含意图标签、联网搜索的来源列表）；`role=card, meta.type=location` → 位置确认卡片（待确认 / 已确认 / 已跳过 / 已过期） |
+| `card.location` | 位置确认卡片状态变化（确认、跳过，或被新消息置为 `expired`） |
 | `turn.started` / `turn.stage` | 助手侧「正在理解你的意图… / 正在思考… / 正在联网搜索… / 正在整理回复…」占位气泡 |
 | `route.decided` | 意图判定结果（`build / chat / search / clarify`、理由、检索词），决定后续是出运行卡片还是直接回复 |
 | `message.failed` | 路由或回复失败 → 顶部错误条（重连回放时只提示 2 分钟内的失败） |
@@ -94,12 +101,12 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Redis 只做实时分发**：事件先 `INSERT INTO events` 拿到自增 `id`，再 `PUBLISH atoms:events:{project_id}`；SSE 连接「先订阅 → 回放 PG 中 `id > Last-Event-ID` 的历史 → 再消费实时事件并按 id 去重」，断线重连不丢事件，多实例任一节点都能推送
 - **Run 状态机**：`queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded`；旁路终态 `declined / failed / cancelled`；修复轮数记录在 `runs.repair_rounds`（上限 `REPAIR_MAX_ROUNDS=1`）
 - **版本不可变**：`versions(id, project_id, number, label, summary, files JSONB, run_id, parent_version_id)`；回滚只改 `projects.active_version_id`
-- **事件类型**：`message.created`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
+- **事件类型**：`message.created`、`card.location`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
 - **消息轮次（turns）**：`POST /messages` 先落库 user 消息并占轮次锁（`atoms:turn:project:{id}`，与生成锁 `atoms:lock:project:{id}` 分离），返回 `{turn_id, message_id, status:"routing"}`；后台 `execute_turn` 调 Router：
   - `build` → 以同一 `message_id` 创建 run（`runs.trigger_message_id`），后续完全复用 Mike → 审批 → Alex 流程
   - `chat / search / clarify` → 不建 run、不占生成锁，回复写入 `messages(role='assistant', meta={intent, reason, queries, sources, reply_meta, route_meta, tokens})` 并推 `message.created`
   - 任何一步失败 → `message.failed`（含原因）；同一项目已有活跃 run 或上一轮尚未结束时返回 409
-- **位置上下文**：`turns.execute_turn` 先解析 `location`（经纬度 → `services/geo.py` 反查城市；仅城市标签则直接采用），把 `{label, city, province, country, source}` 写回 user 消息 `meta.location`，再作为「用户当前位置」注入 Router 输入与 chat / search 的 system prompt；位置未知时 prompt 明确要求模型不得把历史对话里的城市当作用户所在地，要反问用户所在城市
+- **位置确认卡片与位置上下文**：`turns.execute_turn` 先解析 `location`（经纬度 → `services/geo.py` 反查城市；仅城市标签则直接采用），把 `{label, city, province, country, source}` 写回 user 消息 `meta.location`；Router 输入带三态位置（已确认的城市 / 未知但可询问 / 用户已跳过 `location_declined`），输出 `needs_location`。当 `needs_location=true` 且无位置、未跳过时，写入位置确认卡片（`role='card', meta={type:'location', status:'pending', message_id, text, location}`）并结束本轮；`confirm_location` 在轮次锁内把卡片置为 `resolved / skipped`、写 user 消息 `meta.location`、推 `card.location`，并返回 `replay` 由 API 后台用同一消息重放 `execute_turn`（`skip_location=true` 时不会写入位置）。位置作为「用户当前位置」注入 chat / clarify / search 的 system prompt；位置未知时 prompt 明确要求不得把历史对话里的城市当作用户所在地，跳过时还会过滤历史里的助手回答，避免模型沿用之前回答中的城市。`begin_turn` 会把该项目里仍为 `pending` 的旧卡片置为 `expired` 并推 `card.location`
 
 ### API 一览
 
@@ -108,7 +115,9 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | GET | `/health` | PG / Redis / 模型配置状态 |
 | POST | `/api/projects` | 创建项目 `{name}` |
 | GET | `/api/projects` / `/{id}` | 列表；详情（messages、runs 含 steps、versions 含 html） |
-| POST | `/api/projects/{id}/messages` | `{content, location?:{lat,lon,source}\|{source:"ip",label,city}}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做位置解析与意图路由：build 创建 run 并规划，chat/search/clarify 直接回复；同项目并发 / 已有活跃 run → 409 |
+| POST | `/api/projects/{id}/messages` | `{content, location?:{lat,lon,source}\|{source:"ip"\|"manual",label,city}}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做位置解析与意图路由：build 创建 run 并规划，chat/search/clarify 直接回复，问题依赖位置但尚未确认时改为写入位置确认卡片；同项目并发 / 已有活跃 run → 409 |
+| POST | `/api/projects/{id}/location/request` | 从定位胶囊发起「设置当前位置」：新建（或复用已有 pending）不绑定消息的位置确认卡片（`meta.message_id=null`，确认后不重放消息） |
+| POST | `/api/location-cards/{card_id}/confirm` | 提交位置卡片 `{action:"ip"\|"gps"\|"manual"\|"skip", lat?, lon?, label?}` → `{card_id, status, location, replaying}`；`gps` 需 `lat/lon`（反查失败 / IP 定位失败 409），非 pending 卡片 409；`replaying=true` 表示后台会重放原消息（SSE 会推 `card.location` 与 `turn.started`） |
 | GET | `/api/geo/reverse?lat=&lon=` | 经纬度 → 中文城市 `{lat, lon, country, province, city, district, label, source, resolved}`（Redis 缓存 24h；服务不可用时 `resolved=false` 降级） |
 | GET | `/api/geo/ip` | 按客户端 IP（`X-Forwarded-For` / 连接地址）估算城市，浏览器定位不可用时的兜底；失败 503 |
 | GET | `/api/projects/{id}/stream?after=` | SSE：`id:` + `data:`(JSON)；支持 `Last-Event-ID` / `?after=` 续传 |
@@ -123,7 +132,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 
 ### Agent 说明
 
-- **Router（意图路由）**：`deepagents + deepseek-flash + ToolStrategy(RouteDecision)` 输出 `{intent, reason, queries[]}`；输入附带当前日期（北京时间）、项目是否有版本、最近 4 条对话；只会给 search 意图生成 1–3 个检索词，规则强调「看用户想要什么结果而不是字面有没有『做/写』」「拿不准优先 clarify」
+- **Router（意图路由）**：`deepagents + deepseek-flash + ToolStrategy(RouteDecision)` 输出 `{intent, reason, queries[], needs_location}`；输入附带当前日期（北京时间）、项目是否有版本、最近 4 条对话与位置三态（已确认城市 / 未知 / 用户已跳过）；只会给 search 意图生成 1–3 个检索词，规则强调「看用户想要什么结果而不是字面有没有『做/写』」「拿不准优先 clarify」；`needs_location` 仅在问题依赖用户所在位置且位置未知、未跳过、且非 build 时为 `true`
 - **Responder（对话 / 澄清 / 搜索）**：`chat_reply` / `clarify_reply` 用 `ChatDeepSeek` 直接生成（system prompt 约束简洁、如实、不编造 Markdown 标题）；`web_search_reply` 直接 `POST {DEEPSEEK_BASE_URL}/chat/completions`，带 `tools:[{"type":"deepseek_web_search"}]` 与 `thinking:{"type":"disabled"}`（非思考模式，约 2–5s），从响应 `server_tool_calls[].calls[].sources` 与 `annotations[].url_citation` 汇总来源（去重、上限 `SEARCH_MAX_SOURCES=6`）；服务端工具不计费，仅计 token
 - **Mike（Team Leader）**：`deepseek-flash`、`reasoning_effort=low`、`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 重试 1 次
 - **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`、`max_tokens=8192`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明
@@ -135,5 +144,5 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - 生成产物限定单文件 `index.html`（无多页路由 / 构建步骤），多文件与框架工程化是后续演进方向
 - 运行时校验依赖预览页上报（用户打开预览才触发），无头浏览器端到端校验（Playwright）列为 P1
 - chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
-- 地理位置：浏览器定位需要安全上下文（HTTPS 或 localhost）且需用户授权；HTTP 部署或用户拒绝时退化为 IP 城市估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话
+- 地理位置：浏览器定位只在用户点击卡片里的「浏览器精确定位」时才调用，且需要安全上下文（HTTPS 或 localhost）并授权；被拒绝/不可用时卡片内提示改用「使用当前城市」或手动输入。「使用当前城市」由服务端按 IP 估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市按用户给的城市名直接使用，不做行政区划校验
 - 尚未做登录与多租户隔离；高并发演进（执行面独立 Worker、Redis Streams、对象存储、沙箱池）见 `docs/architecture-design.md` 与 `docs/mvp-scope.md`

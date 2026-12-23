@@ -55,8 +55,10 @@ def _build_user_content(req: RouterRequest) -> str:
     parts: list[str] = [f"今天日期：{_today_str()}（北京时间）"]
     if req.location:
         parts.append(f"用户当前位置：{req.location}（用户说「我这里 / 本地 / 附近 / 这边」时指的就是这里）")
+    elif req.location_declined:
+        parts.append("用户当前位置：未知（用户已选择不提供位置；本次不要再请求位置确认，needs_location 必须为 false）")
     else:
-        parts.append("用户当前位置：未知（用户未授权定位）")
+        parts.append("用户当前位置：未知（尚未确认；问题若依赖用户所在位置，needs_location 填 true）")
     if req.project_name:
         parts.append(f"当前项目：{req.project_name}（{'已有生成版本' if req.has_app else '尚未生成过页面'}）")
     if req.history:
@@ -110,7 +112,8 @@ def _normalize(d: RouteDecision, message: str) -> RouteDecision:
     else:
         queries = []
     reason = (d.reason or "").strip()[:40]
-    return RouteDecision(intent=d.intent, reason=reason, queries=queries)
+    needs_location = bool(d.needs_location) and d.intent != "build"
+    return RouteDecision(intent=d.intent, reason=reason, queries=queries, needs_location=needs_location)
 
 
 async def route_intent(req: RouterRequest) -> tuple[RouteDecision, UsageMeta]:
