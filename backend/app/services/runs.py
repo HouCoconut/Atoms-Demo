@@ -63,6 +63,66 @@ async def emit_event(project_id: uuid.UUID, run_id: uuid.UUID | None, type_: str
     return event
 
 
+# ---------------- 启动恢复：上次进程遗留的活跃 run ---------------- #
+
+# 会被中断的「进行中」状态：启动瞬间还停在这些状态，说明产出它们的进程已不在（后台任务随进程消失）。
+# waiting_approval 不在其中：计划 / Spec 已落库，仍可正常 Approve 或 Decline。
+_INTERRUPTED_STATUSES = ("queued", "planning", "approved", "running", "verifying", "fixing")
+_INTERRUPTED_ERROR = "服务已重启，本次生成被中断，请重新发送消息"
+
+
+async def recover_interrupted_runs() -> int:
+    """启动时收尾孤儿 run：置 failed、把仍在 running 的步骤置 failed、写事件（SSE 重放可见），避免项目被永久锁死。
+
+    runs 表有部分唯一索引：同一项目只允许一个活跃 run。若上次进程在生成中途退出而 run 仍停在活跃状态，
+    该项目之后每次发消息都会被 409「已有正在进行的生成」挡住且前端看不出原因；这里统一标记为失败并释放锁。
+    返回被恢复的 run 数。
+    """
+    results: list[dict[str, Any]] = []
+    async with pool().acquire() as conn:
+        async with conn.transaction():
+            rows = await conn.fetch(
+                "SELECT id, project_id FROM runs WHERE status = ANY($1::text[]) ORDER BY created_at",
+                list(_INTERRUPTED_STATUSES),
+            )
+            for run in rows:
+                failed_steps = await conn.fetch(
+                    "UPDATE steps SET status = 'failed', detail = $2, ended_at = now() "
+                    "WHERE run_id = $1 AND status = 'running' RETURNING id, seq",
+                    run["id"], [_INTERRUPTED_ERROR],
+                )
+                updated = await conn.fetchrow(
+                    "UPDATE runs SET status = 'failed', error = $2, ended_at = now() "
+                    "WHERE id = $1 AND status = ANY($3::text[]) RETURNING tokens_in, tokens_out",
+                    run["id"], _INTERRUPTED_ERROR, list(_INTERRUPTED_STATUSES),
+                )
+                if updated is not None:
+                    results.append({
+                        "id": run["id"], "project_id": run["project_id"],
+                        "tokens": updated["tokens_in"] + updated["tokens_out"],
+                        "steps": [(s["id"], s["seq"]) for s in failed_steps],
+                    })
+    for item in results:
+        for step_id, seq in item["steps"]:
+            await emit_event(
+                item["project_id"], item["id"], "step.finished",
+                {"step_id": str(step_id), "seq": seq, "status": "failed", "detail": [_INTERRUPTED_ERROR]},
+            )
+        await emit_event(
+            item["project_id"], item["id"], "run.status",
+            {"status": "failed", "error": _INTERRUPTED_ERROR, "tokens": item["tokens"]},
+        )
+        log.warning("recovered interrupted run %s (project %s) -> failed", item["id"], item["project_id"])
+    return len(results)
+
+
+async def active_run_ids() -> set[str]:
+    """当前仍处于活跃状态的 run id 集合（启动时用来判断哪些项目锁是合法持有的）。"""
+    async with pool().acquire() as conn:
+        rows = await conn.fetch("SELECT id FROM runs WHERE status = ANY($1::text[])", list(ACTIVE_STATUSES))
+    return {str(r["id"]) for r in rows}
+
+
 # ---------------- 版本 ----------------
 
 def version_payload(row: dict[str, Any]) -> dict:

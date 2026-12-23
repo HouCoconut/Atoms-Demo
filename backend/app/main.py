@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import cache, db
 from .api import preview_router, router
 from .config import get_settings
+from .services import runs as run_svc
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("atoms.api")
@@ -20,6 +21,12 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     await db.init_db()
     await cache.init_redis()
+    # 启动恢复：上次进程若在生成 / 轮次中途退出，收尾遗留的活跃 run 与 Redis 锁（否则该项目会被唯一索引永久挡住）
+    recovered = await run_svc.recover_interrupted_runs()
+    swept = await cache.sweep_run_locks(await run_svc.active_run_ids())
+    turns = await cache.clear_turn_locks()
+    if recovered or swept or turns:
+        log.warning("startup recovery: %d interrupted run(s) -> failed, %d stale run lock(s), %d stale turn lock(s) removed", recovered, swept, turns)
     log.info("atoms backend ready (pg=%s:%s/%s redis=%s:%s)", settings.pg_host, settings.pg_port, settings.pg_db, settings.redis_host, settings.redis_port)
     try:
         yield

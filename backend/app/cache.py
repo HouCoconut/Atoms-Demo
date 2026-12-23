@@ -80,3 +80,27 @@ async def acquire_turn_lock(project_id: str, holder: str, ttl_s: int = 180) -> b
 
 async def release_turn_lock(project_id: str, holder: str) -> None:
     await client().eval(_UNLOCK_LUA, 1, turn_key(project_id), holder)
+
+
+async def clear_turn_locks() -> int:
+    """启动时清理上次进程遗留的轮次锁。
+
+    轮次锁只在进程内有效（后台任务结束即释放），单实例部署下启动瞬间还存在的轮次锁一定是上次进程
+    异常退出留下的孤锁；不清理会让对应会话在 TTL（180s）内一直 409「上一条消息还在处理中」。
+    """
+    pattern = f"{get_settings().redis_prefix}turn:project:*"
+    removed = 0
+    async for key in client().scan_iter(match=pattern, count=200):
+        removed += int(await client().delete(key))
+    return removed
+
+
+async def sweep_run_locks(valid_holders: set[str]) -> int:
+    """清理值不在 valid_holders 中的项目运行锁（启动恢复后调用：已中断 run 的孤锁会在 TTL 内挡住该项目）。"""
+    pattern = f"{get_settings().redis_prefix}lock:project:*"
+    removed = 0
+    async for key in client().scan_iter(match=pattern, count=200):
+        holder = await client().get(key)
+        if holder is not None and holder not in valid_holders:
+            removed += int(await client().delete(key))
+    return removed
