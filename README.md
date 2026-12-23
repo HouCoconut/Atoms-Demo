@@ -64,7 +64,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - 用户在卡片里选择：**使用当前城市**（服务端按客户端 IP 估算，仅到城市，不弹浏览器授权，标注「基于 IP 估算」）/ **浏览器精确定位**（只在点这个按钮时才调用 `navigator.geolocation`，经纬度经 `/api/geo/reverse` 反查中文城市）/ **手动输入城市** / **不用了**（本次不提供位置，重放时 Router 收到 `location_declined`，回复不会假定你的城市）
   - 确认或跳过后，后端用同一 `message_id` 自动重放原消息继续路由（带位置则直接回答 `杭州今天…`；跳过则说明不知道你所在城市并请告知城市名）
   - 位置只以城市级信息 `{label, city, province, country, source}` 写入消息 `meta.location`，不保存原始坐标（浏览器定位的经纬度只留在前端本地缓存）
-  - 输入框左下角的定位胶囊：未设置显示「设置位置」；已确认时绿色（浏览器精确定位）或黄色（`· 近似` IP 估算 / `· 手动`），点击胶囊可重新设置（在对话流中放一张「设置当前位置」卡片，不重放消息），点击胶囊旁的 **×** 可**取消定位**（清除本地缓存，之后的本地类提问会再次请你确认）
+  - 已确认的位置静默记录在前端本地缓存（`localStorage` 的 `atoms.geo`）并在后续消息里自动附带，**界面不展示位置胶囊**；清掉该缓存（`clearGeo()`）后，下一个位置类提问会重新在对话流里出卡片请你确认
   - 新的用户消息会让尚未处理的位置卡片自动过期（`expired`），过期/已处理的卡片不能再提交（409）
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
@@ -116,7 +116,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | POST | `/api/projects` | 创建项目 `{name}` |
 | GET | `/api/projects` / `/{id}` | 列表；详情（messages、runs 含 steps、versions 含 html） |
 | POST | `/api/projects/{id}/messages` | `{content, location?:{lat,lon,source}\|{source:"ip"\|"manual",label,city}}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做位置解析与意图路由：build 创建 run 并规划，chat/search/clarify 直接回复，问题依赖位置但尚未确认时改为写入位置确认卡片；同项目并发 / 已有活跃 run → 409 |
-| POST | `/api/projects/{id}/location/request` | 从定位胶囊发起「设置当前位置」：新建（或复用已有 pending）不绑定消息的位置确认卡片（`meta.message_id=null`，确认后不重放消息） |
+| POST | `/api/projects/{id}/location/request` | （可选，当前界面未使用）新建或复用一张不绑定消息的位置确认卡片（`meta.message_id=null`，确认后不重放消息）；同一会话若已有 pending 卡片则直接复用 |
 | POST | `/api/location-cards/{card_id}/confirm` | 提交位置卡片 `{action:"ip"\|"gps"\|"manual"\|"skip", lat?, lon?, label?}` → `{card_id, status, location, replaying}`；`gps` 需 `lat/lon`（反查失败 / IP 定位失败 409），非 pending 卡片 409；`replaying=true` 表示后台会重放原消息（SSE 会推 `card.location` 与 `turn.started`） |
 | GET | `/api/geo/reverse?lat=&lon=` | 经纬度 → 中文城市 `{lat, lon, country, province, city, district, label, source, resolved}`（Redis 缓存 24h；服务不可用时 `resolved=false` 降级） |
 | GET | `/api/geo/ip` | 按客户端 IP（`X-Forwarded-For` / 连接地址）估算城市，浏览器定位不可用时的兜底；失败 503 |

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { state, busy, geo, clearGeo, requestLocationCard, sendMessage, stopRun } from '../store'
+import { state, busy, sendMessage, stopRun } from '../store'
 import RunCard from './RunCard.vue'
 import LocationCard from './LocationCard.vue'
 
@@ -53,32 +53,7 @@ const THINK_LABEL = {
 }
 const thinkingLabel = computed(() => THINK_LABEL[state.thinkStage] || '正在处理…')
 
-const geoShort = computed(() => (geo.city || geo.label || '').replace(/市$/, ''))
-const geoSet = computed(() => !!(geo.label || geo.city))
-const geoAccurate = computed(() => geoSet.value && geo.source === 'gps' && geo.lat != null)
-const geoManual = computed(() => geoSet.value && geo.source === 'manual')
-const geoText = computed(() => {
-  if (!geoSet.value) return '设置位置'
-  const s = geoShort.value || '已定位'
-  if (geoAccurate.value) return s
-  return s + (geoManual.value ? ' · 手动' : ' · 近似')
-})
-const geoClass = computed(() => ({
-  ok: geoAccurate.value,
-  ip: geoSet.value && !geoAccurate.value,
-}))
-const geoTitle = computed(() => {
-  if (geoAccurate.value) return `当前位置：${geo.label || geo.city}（点击重新设置）`
-  if (geoSet.value) return `位置：${geo.label || geo.city}（点击重新设置）`
-  return '设置位置，用于「我这里」的天气、本地资讯等查询'
-})
-function onGeoClick() {
-  // 在对话流中放一张位置确认卡片（不直接弹浏览器授权）
-  requestLocationCard()
-}
-function onGeoClear() {
-  clearGeo()
-}
+// 位置只在后台记录（store.geo / localStorage），不在界面上展示
 
 const suggestion = computed(() => {
   if (!state.project || busy.value) return ''
@@ -196,15 +171,6 @@ watch(
           @input="autoGrow"
         ></textarea>
         <div class="composer-row">
-          <div class="geo-box">
-            <button class="geo-chip" :class="geoClass" type="button" :title="geoTitle" @click="onGeoClick">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-3.9 4.5-7.5a4.5 4.5 0 1 0-9 0C3.5 10.1 8 14 8 14z"/><circle cx="8" cy="6.5" r="1.6"/></svg>
-              <span>{{ geoText }}</span>
-            </button>
-            <button v-if="geoSet" class="geo-x" type="button" title="取消定位" aria-label="取消定位" @click="onGeoClear">
-              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
-            </button>
-          </div>
           <button v-if="state.running" class="btn sm danger stop" @click="stopRun">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
             停止
@@ -297,23 +263,7 @@ textarea {
 }
 textarea::placeholder { color: #5b6376; }
 .composer-row { display: flex; align-items: center; justify-content: flex-end; margin-top: 4px; }
-.geo-box { display: inline-flex; align-items: center; gap: 2px; margin-right: auto; min-width: 0; }
-.geo-chip {
-  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 6px;
-  max-width: 150px; border-radius: 999px; border: 1px solid var(--line); background: transparent;
-  color: var(--dim); font-size: 11px; line-height: 1; white-space: nowrap; transition: 0.15s;
-}
-.geo-chip svg { width: 11px; height: 11px; flex: none; }
-.geo-chip span { overflow: hidden; text-overflow: ellipsis; }
-.geo-chip:hover { color: var(--sub); border-color: var(--line-2); background: rgba(255, 255, 255, 0.025); }
-.geo-chip.ok { color: #7ee7a8; border-color: rgba(74, 222, 128, 0.25); background: rgba(74, 222, 128, 0.06); }
-.geo-chip.ip { color: #f4c553; border-color: rgba(251, 191, 36, 0.25); background: rgba(251, 191, 36, 0.06); }
-.geo-x {
-  width: 20px; height: 20px; flex: none; display: grid; place-items: center; padding: 0;
-  border-radius: 50%; border: none; background: transparent; color: var(--dim); transition: 0.15s;
-}
-.geo-x svg { width: 9px; height: 9px; }
-.geo-x:hover { color: #ffb4b4; background: rgba(248, 113, 113, 0.12); }
+.composer-row .stop { margin-right: auto; }
 .send-btn {
   width: 30px; height: 30px; border-radius: 9px; border: none; display: grid; place-items: center;
   background: linear-gradient(180deg, #a99bff, #8b78ff); color: #0b0c10; transition: 0.15s;

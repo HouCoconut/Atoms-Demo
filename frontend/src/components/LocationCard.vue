@@ -87,7 +87,7 @@ async function useGps() {
 
       <template v-else>
         <p class="loc-result muted">
-          {{ card.status === 'expired' ? '位置确认已过期，如有需要请重新发送或点击左下角设置位置。' : '已跳过位置确认，本次回答不会使用你的位置。' }}
+          {{ card.status === 'expired' ? '位置确认已过期，如有需要请重新发送该问题。' : '已跳过位置确认，本次回答不会使用你的位置。' }}
         </p>
       </template>
     </div>
