@@ -88,8 +88,10 @@ function startSideDrag(e) {
     <template v-if="state.view === 'workspace'">
       <div class="divider"></div>
 
-      <button class="btn new-chat" type="button" title="新建对话" @click="newProject">
-        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+      <button class="new-chat" type="button" title="新建对话" @click="newProject">
+        <span class="nc-plus" aria-hidden="true">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 2.2v7.6M2.2 6h7.6" /></svg>
+        </span>
         <span class="label">新建对话</span>
       </button>
 
@@ -200,7 +202,21 @@ function startSideDrag(e) {
 
 .divider { height: 1px; flex: none; background: var(--line); margin: 2px -12px 2px; }
 
-.sidebar .new-chat { width: 100%; height: 34px; justify-content: center; padding: 0 10px; font-weight: 500; }
+/* ---- 新建对话：幽灵行（与会话条目同款的透明行，悬停才出底色） ---- */
+.new-chat {
+  display: flex; align-items: center; gap: 7px; width: calc(100% + 8px); height: 32px;
+  margin: 0 -4px; padding: 0 4px 0 8px;
+  border: none; border-radius: 8px; background: transparent; color: var(--text);
+  font-size: 12.5px; line-height: 1.45; text-align: left; transition: 0.14s;
+}
+.new-chat:hover { background: #141823; }
+.new-chat:active { background: #1a1e2b; }
+.nc-plus {
+  flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(124, 108, 246, 0.16); color: #b6a8ff; transition: 0.14s;
+}
+.new-chat:hover .nc-plus { background: rgba(124, 108, 246, 0.3); color: #d6ceff; }
+.nc-plus svg { width: 10px; height: 10px; }
 
 .proj-block { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 0 4px; }
 .section-label { font-size: 10.5px; color: var(--dim); letter-spacing: 0.04em; white-space: nowrap; }
@@ -245,7 +261,6 @@ function startSideDrag(e) {
 }
 .hist-empty { margin: 4px 8px; font-size: 11px; color: var(--dim); }
 
-.sidebar .btn { width: 100%; height: 34px; justify-content: center; padding: 0 10px; }
 .spinning { animation: spin 1s linear infinite; width: 8px; height: 8px; border: 1.5px solid currentColor; border-top-color: transparent; background: transparent; }
 
 @media (max-width: 1080px) {
@@ -254,10 +269,10 @@ function startSideDrag(e) {
   .side-head { justify-content: center; }
   .side-toggle, .side-resizer { display: none; }
   .brand { align-self: center; padding: 0; }
-  .brand-name, .section-label, .proj, .st-text, .tokens, .sidebar .btn .label, .hist { display: none; }
+  .brand-name, .section-label, .proj, .st-text, .tokens, .new-chat .label, .hist { display: none; }
   .divider { margin: 2px 0; width: 100%; }
   .proj-block { align-items: center; padding: 0; }
   .pill.status { padding: 5px 6px; }
-  .sidebar .btn { width: 34px; padding: 0; gap: 0; }
+  .new-chat { width: 34px; height: 32px; margin: 0; padding: 0; justify-content: center; }
 }
 </style>
