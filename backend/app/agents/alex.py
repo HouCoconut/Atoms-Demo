@@ -214,6 +214,8 @@ async def run_alex(req: AlexRequest) -> AlexResult:
     state: dict[str, Any] | None = None
     files: dict[str, str] = {}
     last_error = ""
+    tokens_in = tokens_out = 0  # 累计所有尝试（含失败/被重试的那次）的用量，避免少计
+    tool_calls: list[str] = []
     for attempt in range(1, 3):  # 模型偶发截断/空响应时重试一次
         try:
             state = await asyncio.wait_for(agent.ainvoke(payload, config={"recursion_limit": 40}), timeout=s.alex_timeout_s)
@@ -223,11 +225,15 @@ async def run_alex(req: AlexRequest) -> AlexResult:
             last_error = f"{type(exc).__name__}: {exc}"
             continue
         messages = state.get("messages", [])
+        a, b, tc = _collect_usage(messages)
+        tokens_in += a
+        tokens_out += b
         files = _normalize_files(state.get("files"))
         if "index.html" not in files:
             files = {**files, **_salvage_from_tool_calls(messages)}
         html = files.get("index.html", "")
         if len(html) >= 200 and "</html>" in html.lower():
+            tool_calls = tc
             break
         last_error = f"未产出完整的 index.html（{_summarize_failure(state)}，当前 {len(html)} 字符）"
         files = {}
@@ -235,8 +241,6 @@ async def run_alex(req: AlexRequest) -> AlexResult:
     if not files or "index.html" not in files:
         raise AlexError(f"Alex 编码失败（已重试）：{last_error}")
 
-    messages = (state or {}).get("messages", [])
-    tokens_in, tokens_out, tool_calls = _collect_usage(messages)
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return AlexResult(
         files=files,

@@ -308,7 +308,7 @@ async def _resolve_location(message_id: uuid.UUID, location: GeoPoint | None) ->
     try:
         async with pool().acquire() as conn:
             await conn.execute(
-                "UPDATE messages SET meta = $2 WHERE id = $1",
+                "UPDATE messages SET meta = COALESCE(meta, '{}'::jsonb) || $2::jsonb WHERE id = $1",
                 message_id,
                 {"location": {"label": geo.label, "city": geo.city, "province": geo.province, "country": geo.country, "source": geo.source or location.source}},
             )

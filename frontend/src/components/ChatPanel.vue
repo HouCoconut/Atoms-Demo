@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { state, busy, activeVersion, sendMessage, stopRun, enqueueMessage, removeQueueItem, clearQueue, reorderQueue, toggleQueuePause, sendQueueItemNow, editQueueItem } from '../store'
+import { state, busy, activeVersion, sendMessage, retryFailedTurn, stopRun, enqueueMessage, removeQueueItem, clearQueue, reorderQueue, toggleQueuePause, sendQueueItemNow, editQueueItem } from '../store'
 import RunCard from './RunCard.vue'
 import LocationCard from './LocationCard.vue'
 
@@ -252,6 +252,14 @@ watch(
     <footer class="composer-wrap">
       <div v-if="state.error" class="err-banner" role="alert">
         <span>{{ state.error }}</span>
+        <button
+          v-if="state.failedTurn?.text"
+          class="err-retry"
+          type="button"
+          :disabled="busy"
+          :title="'重新发送：' + state.failedTurn.text"
+          @click="retryFailedTurn"
+        >{{ busy ? '处理中…' : '重试' }}</button>
         <button class="err-x" title="关闭" @click="state.error = ''">×</button>
       </div>
       <div v-if="suggestion" class="suggest" :class="{ disabled: busy }">
@@ -430,6 +438,12 @@ watch(
   color: #ffc2c2; font-size: 12px; line-height: 1.5; word-break: break-word;
 }
 .err-banner span { flex: 1; min-width: 0; }
+.err-retry {
+  flex: none; height: 22px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; cursor: pointer;
+  color: #ffd0d0; background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.38);
+}
+.err-retry:hover:not(:disabled) { background: rgba(248, 113, 113, 0.26); color: #fff; }
+.err-retry:disabled { opacity: 0.5; cursor: not-allowed; }
 .err-x { flex: none; border: none; background: transparent; color: #ffb4b4; font-size: 15px; line-height: 1; padding: 0 2px; cursor: pointer; }
 .err-x:hover { color: #fff; }
 .suggest {

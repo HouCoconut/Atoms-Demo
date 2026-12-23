@@ -148,7 +148,13 @@ async def clarify_reply(
 # ---------------- DeepSeek 联网搜索（Chat Completions + deepseek_web_search 服务端工具） ----------------
 
 def _clean_url(url: str) -> str:
-    return url.strip().split("#")[0]
+    """只保留 http/https 链接（避免 javascript: 等协议被渲染成可点击来源）。"""
+    url = (url or "").strip().split("#")[0]
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return ""
+    return url if u.scheme in ("http", "https") and u.netloc else ""
 
 
 def _host_of(url: str) -> str:

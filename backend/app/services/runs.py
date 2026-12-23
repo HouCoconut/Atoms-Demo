@@ -18,7 +18,17 @@ import asyncpg
 from ..agents.alex import run_alex
 from ..agents.mike import MikeError, run_mike
 from ..agents.suggester import suggest_next_step
-from ..cache import acquire_run_lock, acquire_turn_lock, publish_event, release_run_lock, release_turn_lock
+from ..cache import (
+    acquire_run_lock,
+    acquire_turn_lock,
+    get_run_owner,
+    instance_alive,
+    instance_id,
+    publish_event,
+    release_run_lock,
+    release_turn_lock,
+    set_run_owner,
+)
 from ..config import get_settings
 from ..db import pool, row_to_dict
 from ..schemas import AlexRequest, MikePlanRequest, RuntimeErrorReport
@@ -76,32 +86,47 @@ async def recover_interrupted_runs() -> int:
 
     runs 表有部分唯一索引：同一项目只允许一个活跃 run。若上次进程在生成中途退出而 run 仍停在活跃状态，
     该项目之后每次发消息都会被 409「已有正在进行的生成」挡住且前端看不出原因；这里统一标记为失败并释放锁。
+    多实例 / 多 Worker 部署下只收尾「负责它的实例已经不在（心跳 key 过期）」的 run，不会误杀其它存活实例的任务。
     返回被恢复的 run 数。
     """
+    async with pool().acquire() as conn:
+        candidates = await conn.fetch(
+            "SELECT id, project_id FROM runs WHERE status = ANY($1::text[]) ORDER BY created_at",
+            list(_INTERRUPTED_STATUSES),
+        )
+    orphan_ids: set[uuid.UUID] = set()
+    for run in candidates:
+        owner = await get_run_owner(str(run["id"]))
+        if owner and owner != instance_id() and await instance_alive(owner):
+            continue  # 归属的实例仍存活（正在执行），不归本次启动恢复处理
+        orphan_ids.add(run["id"])
+    if not orphan_ids:
+        return 0
+
     results: list[dict[str, Any]] = []
     async with pool().acquire() as conn:
         async with conn.transaction():
-            rows = await conn.fetch(
-                "SELECT id, project_id FROM runs WHERE status = ANY($1::text[]) ORDER BY created_at",
-                list(_INTERRUPTED_STATUSES),
-            )
-            for run in rows:
-                failed_steps = await conn.fetch(
-                    "UPDATE steps SET status = 'failed', detail = $2, ended_at = now() "
-                    "WHERE run_id = $1 AND status = 'running' RETURNING id, seq",
-                    run["id"], [_INTERRUPTED_ERROR],
-                )
+            for run in candidates:
+                if run["id"] not in orphan_ids:
+                    continue
+                # 先抢状态（条件更新），抢到才收尾步骤，避免并发启动的实例重复写 step.finished
                 updated = await conn.fetchrow(
                     "UPDATE runs SET status = 'failed', error = $2, ended_at = now() "
                     "WHERE id = $1 AND status = ANY($3::text[]) RETURNING tokens_in, tokens_out",
                     run["id"], _INTERRUPTED_ERROR, list(_INTERRUPTED_STATUSES),
                 )
-                if updated is not None:
-                    results.append({
-                        "id": run["id"], "project_id": run["project_id"],
-                        "tokens": updated["tokens_in"] + updated["tokens_out"],
-                        "steps": [(s["id"], s["seq"]) for s in failed_steps],
-                    })
+                if updated is None:
+                    continue
+                failed_steps = await conn.fetch(
+                    "UPDATE steps SET status = 'failed', detail = $2, ended_at = now() "
+                    "WHERE run_id = $1 AND status = 'running' RETURNING id, seq",
+                    run["id"], [_INTERRUPTED_ERROR],
+                )
+                results.append({
+                    "id": run["id"], "project_id": run["project_id"],
+                    "tokens": updated["tokens_in"] + updated["tokens_out"],
+                    "steps": [(s["id"], s["seq"]) for s in failed_steps],
+                })
     for item in results:
         for step_id, seq in item["steps"]:
             await emit_event(
@@ -130,7 +155,6 @@ def version_payload(row: dict[str, Any]) -> dict:
     files = row.get("files") or {}
     if isinstance(files, str):
         try:
-            import json
             files = json.loads(files)
         except ValueError:
             files = {}
@@ -194,20 +218,27 @@ async def delete_project(project_id: uuid.UUID) -> None:
     holder = str(uuid.uuid4())
     if not await acquire_turn_lock(str(project_id), holder):
         raise ConflictError("该项目有消息正在处理中，请稍候再删除")
+    waiting: list[str] = []
     try:
         async with pool().acquire() as conn:
             proj = await conn.fetchrow("SELECT id FROM projects WHERE id = $1", project_id)
             if proj is None:
                 raise NotFoundError("项目不存在")
             active = await conn.fetch(
-                "SELECT status FROM runs WHERE project_id = $1 AND status = ANY($2::text[])",
+                "SELECT id, status FROM runs WHERE project_id = $1 AND status = ANY($2::text[])",
                 project_id, list(ACTIVE_STATUSES),
             )
             if any(r["status"] != "waiting_approval" for r in active):
                 raise ConflictError("该项目正在生成中，请先停止后再删除")
+            waiting = [str(r["id"]) for r in active]
             await conn.execute("DELETE FROM projects WHERE id = $1", project_id)
     finally:
         await release_turn_lock(str(project_id), holder)
+    for rid in waiting:
+        try:
+            await release_run_lock(str(project_id), rid)  # 停在「等待批准」的 run 也持有项目锁，删除时一并释放
+        except Exception:  # noqa: BLE001
+            log.warning("release run lock after delete failed: %s", rid)
 
 
 async def get_project(project_id: uuid.UUID) -> dict:
@@ -277,6 +308,10 @@ async def start_run(project_id: uuid.UUID, content: str, *, message_id: uuid.UUI
         await release_run_lock(str(project_id), str(run_id))
         raise
 
+    try:
+        await set_run_owner(str(run_id))
+    except Exception as exc:  # noqa: BLE001 —— 归属标记失败不影响 run 本身（仅启动恢复时按「无主」处理）
+        log.warning("set run owner failed: %s", exc)
     if message_id is None:
         await emit_event(project_id, run_id, "message.created", {"message": {"id": str(msg_id), "role": "user", "content": content}})
     await emit_event(project_id, run_id, "run.created", {"status": "queued", "message_id": str(msg_id)})
@@ -348,7 +383,9 @@ async def execute_mike_run(run_id: uuid.UUID, project_id: uuid.UUID, user_text: 
         async with pool().acquire() as conn:
             cur_status = await conn.fetchval("SELECT status FROM runs WHERE id = $1", run_id)
             if cur_status == "cancelled":
-                await conn.execute("UPDATE steps SET status = 'failed', ended_at = now() WHERE id = $1", step_id)
+                # 已停止也照记这次 Mike 消耗的 tokens，并把步骤收尾（发 step.finished，避免前端一直转圈）
+                await _add_usage(run_id, resp.meta.input_tokens, resp.meta.output_tokens, resp.meta.elapsed_ms)
+                await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
                 return
             detail = [
                 f"意图识别：{'新建应用' if resp.plan.intent == 'create' else '增量修改'}",
@@ -436,6 +473,11 @@ async def _finish_run(run_id: uuid.UUID, approve: bool) -> dict:
         )
     if row is None:
         raise ConflictError("状态已变化，请重试")
+    if approve:
+        try:
+            await set_run_owner(str(run_id))  # 审批实例接着执行生成任务
+        except Exception as exc:  # noqa: BLE001
+            log.warning("set run owner failed: %s", exc)
     await emit_event(run["project_id"], run_id, "run.status", {"status": new_status})
     if not approve:
         await release_run_lock(str(run["project_id"]), str(run_id))
@@ -483,11 +525,15 @@ async def get_run(run_id: uuid.UUID) -> dict:
 
 # ---------------- 生成 / 校验 / 修复 ----------------
 
-async def _create_version(project_id: uuid.UUID, run_id: uuid.UUID, files: dict[str, str], summary: str, parent_id: uuid.UUID | str | None) -> dict:
+async def _create_version(project_id: uuid.UUID, run_id: uuid.UUID, files: dict[str, str], summary: str, parent_id: uuid.UUID | str | None) -> dict | None:
+    """写入不可变版本；若该 run 在落库瞬间已被取消则返回 None（不产生版本、不改 active_version）。"""
     vid = uuid.uuid4()
     parent_uuid = uuid.UUID(str(parent_id)) if parent_id else None
     async with pool().acquire() as conn:
         async with conn.transaction():
+            run_status = await conn.fetchval("SELECT status FROM runs WHERE id = $1 FOR UPDATE", run_id)
+            if run_status is None or run_status == "cancelled":
+                return None  # 已取消：即使 Alex 刚好跑完也不再写版本，避免取消后仍冒出「新版本」
             await conn.execute("SELECT id FROM projects WHERE id = $1 FOR UPDATE", project_id)  # 同项目版本号串行
             number = await conn.fetchval("SELECT COALESCE(MAX(number), 0) + 1 FROM versions WHERE project_id = $1", project_id)
             row = await conn.fetchrow(
@@ -517,7 +563,7 @@ async def _run_status_payload(run_id: uuid.UUID, status: str, **extra: Any) -> d
     return payload
 
 
-async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID) -> bool:
+async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID, version_id: uuid.UUID | None = None) -> bool:
     async with pool().acquire() as conn:
         row = await conn.fetchrow(
             "UPDATE runs SET status = 'succeeded', ended_at = now(), error = NULL "
@@ -531,7 +577,7 @@ async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID) -> bool:
         {"status": "succeeded", "tokens": row["tokens_in"] + row["tokens_out"], "elapsed_ms": row["duration_ms"]},
     )
     await release_run_lock(str(project_id), str(run_id))
-    _schedule_suggestion(project_id)
+    _schedule_suggestion(project_id, version_id)
     return True
 
 
@@ -540,24 +586,27 @@ async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID) -> bool:
 _suggest_tasks: set[asyncio.Task] = set()
 
 
-def _schedule_suggestion(project_id: uuid.UUID) -> None:
-    """不阻塞主流程：后台生成建议，失败静默（建议只是锦上添花）。"""
+def _schedule_suggestion(project_id: uuid.UUID, version_id: uuid.UUID | None = None) -> None:
+    """不阻塞主流程：后台生成建议，失败静默（建议只是锦上添花）。version_id 固定为本次产出的版本。"""
     try:
-        task = asyncio.create_task(_generate_suggestion(project_id))
+        task = asyncio.create_task(_generate_suggestion(project_id, version_id))
     except RuntimeError:  # 没有运行中的事件循环
         return
     _suggest_tasks.add(task)
     task.add_done_callback(_suggest_tasks.discard)
 
 
-async def _generate_suggestion(project_id: uuid.UUID) -> None:
-    """取项目当前版本 → 调模型出一句建议 → 写回 versions.suggestion → 推 card.suggestion 事件。"""
+async def _generate_suggestion(project_id: uuid.UUID, version_id: uuid.UUID | None = None) -> None:
+    """取本次产出的版本 → 调模型出一句建议 → 写回 versions.suggestion → 推 card.suggestion 事件。"""
     try:
         async with pool().acquire() as conn:
             proj = await conn.fetchrow("SELECT name, active_version_id FROM projects WHERE id = $1", project_id)
-            if proj is None or not proj["active_version_id"]:
+            if proj is None:
                 return
-            ver = await conn.fetchrow("SELECT * FROM versions WHERE id = $1", proj["active_version_id"])
+            target_vid = version_id or proj["active_version_id"]
+            if not target_vid:
+                return
+            ver = await conn.fetchrow("SELECT * FROM versions WHERE id = $1 AND project_id = $2", target_vid, project_id)
             if ver is None or (ver["suggestion"] or "").strip():
                 return  # 已生成过就不再重复调模型
             rows = await conn.fetch(
@@ -679,17 +728,20 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
                 current_files=cur_files if kind == "modify" else {}, prev_summary=cur_summary,
             )
         )
+        await _add_usage(run_id, result.meta.input_tokens, result.meta.output_tokens, result.meta.elapsed_ms)
         if await _is_cancelled(run_id):
             await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
             return
 
         version = await _create_version(project_id, run_id, result.files, result.summary, cur_id)
+        if version is None:  # 写库瞬间已被取消：不产出版本
+            await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
+            return
         kb = round(len(result.files.get("index.html", "").encode("utf-8")) / 1024, 1)
         detail = _tool_lines(result.meta.tool_calls) + [
             f"已生成 {version['label']} · {kb} KB",
             f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
         ]
-        await _add_usage(run_id, result.meta.input_tokens, result.meta.output_tokens, result.meta.elapsed_ms)
         await _finish_step(step_id, run_id, project_id, "done", detail)
         step_id = None
         await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
@@ -697,7 +749,7 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
         await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying"))
         report = await _run_verifier(run_id, project_id, result.files, "构建与运行时检查", round_no=1)
         if report["passed"]:
-            await _mark_succeeded(run_id, project_id)
+            await _mark_succeeded(run_id, project_id, version["id"])
             return
 
         # 静态检查未通过：自动进入修复（≤ repair_max_rounds 轮）
@@ -731,8 +783,11 @@ async def execute_runtime_repair_run(run_id: uuid.UUID, errors: list[str], round
             project_id = run["project_id"]
             if run["status"] != "fixing":
                 return  # 已被取消
-            proj = await conn.fetchrow("SELECT name FROM projects WHERE id = $1", project_id)
-            prev = await conn.fetchrow("SELECT * FROM versions WHERE project_id = $1 ORDER BY number DESC LIMIT 1", project_id)
+            proj = await conn.fetchrow("SELECT name, active_version_id FROM projects WHERE id = $1", project_id)
+            # 基于「当前预览（active）版本」修复，而不是最新版本：用户回滚到 v1 后预览报错，不应去改 vN
+            prev = None
+            if proj is not None and proj["active_version_id"]:
+                prev = await conn.fetchrow("SELECT * FROM versions WHERE id = $1", proj["active_version_id"])
             plan = run["plan"] if isinstance(run["plan"], dict) else {}
             proj_name = proj["name"] if proj else None
 
@@ -773,6 +828,7 @@ async def _repair_loop(
                 prev_summary=(prev_version or {}).get("summary"),
             )
         )
+        await _add_usage(run_id, result.meta.input_tokens, result.meta.output_tokens, result.meta.elapsed_ms)
         if await _is_cancelled(run_id):
             await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
             return
@@ -780,12 +836,14 @@ async def _repair_loop(
         version = await _create_version(
             project_id, run_id, result.files, result.summary, (prev_version or {}).get("id")
         )
+        if version is None:  # 写库瞬间已被取消：不产出版本
+            await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
+            return
         kb = round(len(result.files.get("index.html", "").encode("utf-8")) / 1024, 1)
         detail = [e[:120] for e in errors[:3]] + _tool_lines(result.meta.tool_calls) + [
             f"已写入 {version['label']} · {kb} KB，准备重新校验",
             f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
         ]
-        await _add_usage(run_id, result.meta.input_tokens, result.meta.output_tokens, result.meta.elapsed_ms)
         await _finish_step(step_id, run_id, project_id, "done", detail)
         step_id = None
         await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
@@ -793,7 +851,7 @@ async def _repair_loop(
         await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying", round=round_no + 1))
         report = await _run_verifier(run_id, project_id, result.files, "二次校验", round_no=round_no + 1)
         if report["passed"]:
-            await _mark_succeeded(run_id, project_id)
+            await _mark_succeeded(run_id, project_id, version["id"])
         else:
             await _mark_failed(run_id, project_id, "自动修复后仍未通过校验：" + ("；".join(report["errors"]) or "静态检查未通过"))
     except Exception as exc:  # noqa: BLE001
@@ -828,6 +886,13 @@ async def submit_runtime_errors(run_id: uuid.UUID, report: RuntimeErrorReport) -
         if run["repair_rounds"] >= max_rounds:
             raise ConflictError(f"已达自动修复上限（{max_rounds} 轮），可继续发送消息让 Alex 修改")
         project_id = run["project_id"]
+        # 只有「当前预览版本正是该 run 产出」时才受理：回滚到旧版本后旧预览页的报错不应触发对最新版本的修复
+        active_vid = await conn.fetchval("SELECT active_version_id FROM projects WHERE id = $1", project_id)
+        active_run = (
+            await conn.fetchval("SELECT run_id FROM versions WHERE id = $1", active_vid) if active_vid else None
+        )
+        if str(active_run or "") != str(run_id):
+            return {"accepted": False, "ignored": "stale-version"}
 
     if not await acquire_run_lock(str(project_id), str(run_id)):
         raise ConflictError("该项目已有正在进行的生成，请稍候")
@@ -846,6 +911,10 @@ async def submit_runtime_errors(run_id: uuid.UUID, report: RuntimeErrorReport) -
         raise ConflictError("状态已变化，请稍后重试")
 
     round_no = row["repair_rounds"]
+    try:
+        await set_run_owner(str(run_id))  # 修复任务由当前实例执行
+    except Exception as exc:  # noqa: BLE001
+        log.warning("set run owner failed: %s", exc)
     await emit_event(project_id, run_id, "run.status", {"status": "fixing", "round": round_no})
     return {"accepted": True, "run_id": str(run_id), "repair_round": round_no, "errors": lines}
 

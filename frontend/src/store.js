@@ -114,6 +114,7 @@ export const state = reactive({
   connected: false,
   booted: false,
   error: '',
+  failedTurn: null, // 最近一次路由/回复失败的消息：{ messageId, text } —— 错误条上可一键重发
   history: [], // 历史会话列表：[{id, name, createdAt, updatedAt, versions, firstMessage}]
   queue: [], // 消息队列：[{id, text}] —— 忙碌时按 Return 排队，当前轮次结束后自动接着发
   queuePaused: false, // 暂停自动处理队列（P 键 / 面板按钮）
@@ -678,7 +679,11 @@ function applyEvent(ev) {
       state.thinkStage = ''
       // SSE 重连会回放历史事件：只对近期的失败弹提示，避免刷新页面后被旧错误刷屏
       const ts = ev.created_at ? new Date(ev.created_at).getTime() : 0
-      if (!ts || Date.now() - ts < 120000) state.error = `处理失败：${p.error || '未知错误'}`
+      if (!ts || Date.now() - ts < 120000) {
+        state.error = `处理失败：${p.error || '未知错误'}`
+        const u = state.items.find((i) => i.kind === 'user' && i.id === p.message_id)
+        state.failedTurn = u?.text ? { messageId: p.message_id, text: u.text } : null
+      }
       break
     }
     case 'run.created':
@@ -869,6 +874,7 @@ async function loadProject(pid) {
   state.activeVersionId = null
   state.drawer = null
   state.error = ''
+  state.failedTurn = null
   seenEv.clear()
 
   for (const v of [...(proj.versions || [])].reverse()) {
@@ -956,6 +962,7 @@ export function newProject() {
   state.mobileTab = 'chat'
   state.drawer = null
   state.error = ''
+  state.failedTurn = null
   state.queue = []
   state.queuePaused = false
 }
@@ -964,6 +971,7 @@ export async function sendMessage(rawText) {
   const text = (rawText || '').trim()
   if (!text || state.running || state.thinking) return false
   state.error = ''
+  state.failedTurn = null
   if (state.view === 'welcome') {
     state.view = 'workspace'
     state.project = { id: null, name: deriveName(text) }
@@ -1089,12 +1097,22 @@ export async function retryRun(runId) {
   return sendMessage(text)
 }
 
+/** 路由 / 对话回复失败后，在错误条上一键重新发送上一条用户消息 */
+export async function retryFailedTurn() {
+  const text = state.failedTurn?.text
+  if (!text || busy.value) return false
+  state.error = ''
+  state.failedTurn = null
+  return sendMessage(text)
+}
+
 /* ---------------- 运行时错误 → 真实自动修复 ---------------- */
 
 async function postRuntimeError(runId, payload) {
   try {
-    await api(`/runs/${runId}/runtime-errors`, { method: 'POST', body: payload })
-    state.running = true
+    const res = await api(`/runs/${runId}/runtime-errors`, { method: 'POST', body: payload })
+    // 服务端可能忽略（过期版本 / 扩展噪音）：只有真正受理（会转 fixing）才进入 running
+    if (res && res.accepted) state.running = true
   } catch (err) {
     // 已达自动修复上限 / 状态已变化（409）：静默结束，不再弹红色横幅（继续修改请直接在对话框发消息）
     if (err.status === 409) return

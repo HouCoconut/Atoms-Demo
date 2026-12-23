@@ -1,8 +1,9 @@
 """Atoms-Demo FastAPI 入口：PostgreSQL 持久化 + Redis 事件总线 + 主 Agent Mike。"""
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,16 +22,26 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     await db.init_db()
     await cache.init_redis()
-    # 启动恢复：上次进程若在生成 / 轮次中途退出，收尾遗留的活跃 run 与 Redis 锁（否则该项目会被唯一索引永久挡住）
+    # 实例心跳：标记本进程存活（启动恢复 / 轮次锁清理据此判断哪些 run / 锁还归存活的实例负责）
+    await cache.register_instance()
+    heartbeat = asyncio.create_task(cache.heartbeat_forever())
+    # 启动恢复：只收尾「负责实例已不在」的活跃 run 与孤锁，不会误伤同一部署里其它存活实例正在跑的任务
     recovered = await run_svc.recover_interrupted_runs()
     swept = await cache.sweep_run_locks(await run_svc.active_run_ids())
     turns = await cache.clear_turn_locks()
     if recovered or swept or turns:
         log.warning("startup recovery: %d interrupted run(s) -> failed, %d stale run lock(s), %d stale turn lock(s) removed", recovered, swept, turns)
-    log.info("atoms backend ready (pg=%s:%s/%s redis=%s:%s)", settings.pg_host, settings.pg_port, settings.pg_db, settings.redis_host, settings.redis_port)
+    log.info(
+        "atoms backend ready (instance=%s pg=%s:%s/%s redis=%s:%s)",
+        cache.instance_id(), settings.pg_host, settings.pg_port, settings.pg_db, settings.redis_host, settings.redis_port,
+    )
     try:
         yield
     finally:
+        heartbeat.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat
+        await cache.unregister_instance()
         await cache.close_redis()
         await db.close_db()
 

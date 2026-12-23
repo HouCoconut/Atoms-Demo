@@ -1,14 +1,13 @@
 """HTTP API：项目 / 消息创建 run / SSE 事件流 / 审批 / 取消 / 运行时错误上报 / 版本与预览。"""
 from __future__ import annotations
 
-import asyncio  # noqa: F401 —— 保留给类型提示与调试
 import io
 import json
 import time
 import uuid
 import zipfile
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -118,7 +117,11 @@ async def post_message(project_id: uuid.UUID, body: MessageCreate, background: B
 
 
 @router.get("/projects/{project_id}/events")
-async def project_events(project_id: uuid.UUID, after: int = 0, limit: int = 500) -> dict:
+async def project_events(
+    project_id: uuid.UUID,
+    after: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=1000),
+) -> dict:
     return {"items": await svc.list_events(project_id, after=after, limit=limit)}
 
 
@@ -314,7 +317,12 @@ async def preview_file(project_id: uuid.UUID, version_id: uuid.UUID, path: str =
         content = (content[:idx] + _PREVIEW_REPORTER + content[idx:]) if idx != -1 else content + _PREVIEW_REPORTER
     ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
     media = _MEDIA_TYPES.get(ext, "application/octet-stream")
-    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    # CSP sandbox：即使在新窗口直接打开预览，页面也被放进独立的不透明源，不能带着应用同源身份调用 /api
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups",
+    }
     if isinstance(content, str):
         return Response(content=content, media_type=media, headers=headers)
     return Response(content=content, media_type=media, headers=headers)

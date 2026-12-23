@@ -120,6 +120,8 @@ async def run_mike(req: MikePlanRequest) -> MikePlanResponse:
     state: dict[str, Any] | None = None
     plan: MikePlan | None = None
     last_error = ""
+    tokens_in = tokens_out = 0  # 累计所有尝试（含失败/被重试的那次）的用量，避免少计
+    tool_calls: list[str] = []
     for attempt in range(1, 3):  # 模型偶发空响应/坏 JSON 时重试一次
         try:
             state = await asyncio.wait_for(agent.ainvoke(payload), timeout=s.mike_timeout_s)
@@ -128,19 +130,23 @@ async def run_mike(req: MikePlanRequest) -> MikePlanResponse:
         except Exception as exc:  # noqa: BLE001 —— 统一转成 MikeError 由 API 层映射
             last_error = f"{type(exc).__name__}: {exc}"
             continue
+        msgs = state.get("messages", [])
+        a, b, tc = _collect_usage(msgs)
+        tokens_in += a
+        tokens_out += b
         try:
             plan = _extract_plan(state)
         except Exception as exc:  # noqa: BLE001
             last_error = f"结构化结果校验失败：{exc}"
             plan = None
         if plan is not None:
+            tool_calls = tc
             break
         last_error = f"模型未返回可用结构化结果（{_summarize_failure(state)}）"
 
     if plan is None or state is None:
         raise MikeError(f"Mike 规划失败（已重试）：{last_error}")
 
-    tokens_in, tokens_out, tool_calls = _collect_usage(state.get("messages", []))
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return MikePlanResponse(
         plan=plan,
