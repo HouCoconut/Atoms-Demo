@@ -563,6 +563,24 @@ async def _run_status_payload(run_id: uuid.UUID, status: str, **extra: Any) -> d
     return payload
 
 
+async def _transition_to_verifying(run_id: uuid.UUID, project_id: uuid.UUID, **extra: Any) -> bool:
+    """把 DB 状态与事件流一起切到 verifying。
+
+    历史上这里只发 run.status 事件、不落库，DB 仍停在 running/fixing；而进入自动修复用的是
+    `WHERE status='verifying'` 条件更新，条件落空后直接 return，run 会永远卡在「校验中」。
+    状态写入与事件必须同步，取消时条件更新失败返回 False，调用方就地退出。
+    """
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE runs SET status = 'verifying' WHERE id = $1 AND status IN ('running', 'fixing') RETURNING id",
+            run_id,
+        )
+    if row is None:
+        return False
+    await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying", **extra))
+    return True
+
+
 async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID, version_id: uuid.UUID | None = None) -> bool:
     async with pool().acquire() as conn:
         row = await conn.fetchrow(
@@ -746,7 +764,8 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
         step_id = None
         await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
 
-        await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying"))
+        if not await _transition_to_verifying(run_id, project_id):
+            return  # 已被取消
         report = await _run_verifier(run_id, project_id, result.files, "构建与运行时检查", round_no=1)
         if report["passed"]:
             await _mark_succeeded(run_id, project_id, version["id"])
@@ -759,7 +778,8 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
             return
         async with pool().acquire() as conn:
             moved = await conn.fetchrow(
-                "UPDATE runs SET status = 'fixing', repair_rounds = repair_rounds + 1 WHERE id = $1 AND status = 'verifying' RETURNING repair_rounds",
+                "UPDATE runs SET status = 'fixing', repair_rounds = repair_rounds + 1 "
+                "WHERE id = $1 AND status IN ('running', 'verifying') RETURNING repair_rounds",
                 run_id,
             )
         if moved is None:
@@ -848,7 +868,8 @@ async def _repair_loop(
         step_id = None
         await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
 
-        await emit_event(project_id, run_id, "run.status", await _run_status_payload(run_id, "verifying", round=round_no + 1))
+        if not await _transition_to_verifying(run_id, project_id, round=round_no + 1):
+            return  # 已被取消
         report = await _run_verifier(run_id, project_id, result.files, "二次校验", round_no=round_no + 1)
         if report["passed"]:
             await _mark_succeeded(run_id, project_id, version["id"])

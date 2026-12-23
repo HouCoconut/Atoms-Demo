@@ -9,6 +9,28 @@ import re
 
 _SIZE_MIN = 200
 
+# 受限 iframe（sandbox 无 allow-same-origin）里访问这些 API 会抛 SecurityError。
+# 但生成页面普遍把存储访问包在 try/catch 里并做内存态降级（刷新即重置），属于安全写法，
+# 不应被静态检查拦下进入无意义的自动修复；真正的运行时错误由预览页 onerror 上报链路兜底。
+_STORAGE_API_RE = re.compile(r"(?:localStorage|sessionStorage)\s*[.\[]|indexedDB\s*[.\[]|document\.cookie")
+_TRY_OPEN_RE = re.compile(r"\btry\s*\{", re.I)
+_CATCH_CLOSE_RE = re.compile(r"\}\s*catch\b", re.I)
+_GUARD_BEFORE = 600
+_GUARD_AFTER = 200
+
+
+def _storage_guarded(html: str, positions: list[int]) -> bool:
+    """每个受限存储访问点是否真的被 try{...}catch 紧邻包裹。
+
+    只检查「命中点前有 try{、后有 }catch」，避免页面别处存在无关的 try/catch 就把裸调用误放行。
+    """
+    for pos in positions:
+        before = html[max(0, pos - _GUARD_BEFORE): pos]
+        after = html[pos: min(len(html), pos + _GUARD_AFTER)]
+        if not _TRY_OPEN_RE.search(before) or not _CATCH_CLOSE_RE.search(after):
+            return False
+    return True
+
 
 def verify_files(files: dict[str, str]) -> dict:
     """返回 {passed, checks:[{name, ok, note}], errors:[str], bytes}。"""
@@ -33,17 +55,20 @@ def verify_files(files: dict[str, str]) -> dict:
     sc = len(re.findall(r"</style\s*>", html, re.I))
     checks.append({"name": "内联样式配对", "ok": so == sc, "note": f"<style> × {so}"})
 
-    used = sorted(
-        {
-            m.group(0)
-            for m in re.finditer(r"(?:localStorage|sessionStorage)\s*[.\[]|indexedDB\s*[.\[]|document\.cookie", html)
-        }
-    )
+    hits = list(_STORAGE_API_RE.finditer(html))
+    used = sorted({m.group(0) for m in hits})
+    guarded = _storage_guarded(html, [m.start() for m in hits])
+    if not used:
+        storage_note = "未使用 localStorage 等"
+    elif guarded:
+        storage_note = "命中 " + "、".join(used[:3]) + "（已 try/catch 降级）"
+    else:
+        storage_note = "命中 " + "、".join(used[:3]) + "（裸调用，受限 iframe 内会抛异常）"
     checks.append(
         {
             "name": "无受限存储访问",
-            "ok": not used,
-            "note": ("命中 " + "、".join(used[:3])) if used else "未使用 localStorage 等",
+            "ok": not used or guarded,
+            "note": storage_note,
         }
     )
 
