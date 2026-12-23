@@ -1,5 +1,10 @@
+/**
+ * 前端状态：全部由真实后端驱动（/api + SSE）。
+ * - sendMessage → POST /api/projects/{id}/messages（首次先建项目）
+ * - EventSource 订阅 /api/projects/{id}/stream，事件到达即更新 Working Process / Plan 卡片 / 版本
+ * - 预览 iframe 指向 /preview/{project}/{version}/index.html，页面 onerror 经 postMessage 上报 → POST /runtime-errors 触发真实修复
+ */
 import { reactive, computed } from 'vue'
-import { todoHtml, landingHtml, portfolioHtml } from './mock/templates'
 
 export const PRESETS = [
   {
@@ -22,8 +27,22 @@ export const PRESETS = [
   },
 ]
 
-let seq = 0
-const uid = (p) => p + '_' + (++seq) + '_' + Math.random().toString(36).slice(2, 6)
+const API = '/api'
+const LS_KEY = 'atoms.activeProjectId'
+const ACTIVE = ['queued', 'planning', 'waiting_approval', 'approved', 'running', 'verifying', 'fixing']
+const PHASE = {
+  queued: 'planning',
+  planning: 'planning',
+  waiting_approval: 'waiting',
+  approved: 'running',
+  running: 'running',
+  verifying: 'verifying',
+  fixing: 'fixing',
+  succeeded: 'done',
+  failed: 'failed',
+  cancelled: 'cancelled',
+  declined: 'declined',
+}
 
 export const state = reactive({
   view: 'welcome',
@@ -32,18 +51,58 @@ export const state = reactive({
   versions: [],
   activeVersionId: null,
   running: false,
-  injectError: false,
   mobileTab: 'chat',
+  connected: false,
+  booted: false,
+  error: '',
 })
 
 export const activeVersion = computed(
   () => state.versions.find((v) => v.id === state.activeVersionId) || null,
 )
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const now = () => performance.now()
+/* ---------------- 基础设施 ---------------- */
 
-/* ---------------- 项目 ---------------- */
+let es = null
+const seenEv = new Set()
+
+async function api(path, { method = 'GET', body } = {}) {
+  let res
+  try {
+    res = await fetch(API + path, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch (e) {
+    const err = new Error('无法连接后端服务，请确认 FastAPI 已启动')
+    err.status = 0
+    throw err
+  }
+  let data = null
+  try {
+    data = await res.json()
+  } catch {
+    /* 非 JSON 响应 */
+  }
+  if (!res.ok) {
+    const detail = data && data.detail
+    const msg = Array.isArray(detail) ? detail.map((d) => d.msg || '').join('；') : detail || `请求失败（${res.status}）`
+    const err = new Error(msg)
+    err.status = res.status
+    throw err
+  }
+  return data
+}
+
+function persistProject(id) {
+  try {
+    if (id) localStorage.setItem(LS_KEY, id)
+    else localStorage.removeItem(LS_KEY)
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
 
 function deriveName(text) {
   const map = [
@@ -55,7 +114,271 @@ function deriveName(text) {
   return text.trim().slice(0, 12) || '未命名项目'
 }
 
+function closeStream() {
+  if (es) {
+    es.close()
+    es = null
+  }
+  state.connected = false
+}
+
+function openStream(projectId) {
+  closeStream()
+  seenEv.clear()
+  es = new EventSource(`${API}/projects/${projectId}/stream`)
+  es.onopen = () => {
+    state.connected = true
+  }
+  es.onerror = () => {
+    state.connected = false // EventSource 会自动重连，并携带 Last-Event-ID 续传
+  }
+  es.onmessage = (e) => {
+    try {
+      applyEvent(JSON.parse(e.data))
+    } catch (err) {
+      console.error('[sse] 事件处理失败', err, e.data)
+    }
+  }
+}
+
+/* ---------------- 事件 → 视图模型 ---------------- */
+
+function mapStep(s) {
+  const st = s.status === 'running' ? 'run' : s.status === 'done' ? 'done' : 'fail'
+  const startedAt = s.started_at ? new Date(s.started_at).getTime() : Date.now()
+  const endedAt = s.ended_at ? new Date(s.ended_at).getTime() : null
+  return reactive({
+    id: s.id,
+    agent: s.agent,
+    title: s.title,
+    state: st,
+    detail: Array.isArray(s.detail) ? s.detail : [],
+    open: false,
+    startedAt,
+    endedAt,
+    ms: endedAt ? Math.max(1, endedAt - startedAt) : null,
+  })
+}
+
+function ensureRun(runId, init = {}) {
+  let run = state.items.find((i) => i.kind === 'run' && i.id === runId)
+  if (run) return run
+  run = reactive({
+    id: runId,
+    kind: 'run',
+    phase: init.phase || 'planning',
+    status: init.status || 'queued',
+    intent: init.intent || (state.versions.length ? 'modify' : 'create'),
+    steps: [],
+    plan: null,
+    errorLog: [],
+    versionId: null,
+    tokens: 0,
+    startedAt: Date.now(),
+    endedAt: null,
+    approving: false,
+  })
+  state.items.push(run)
+  return run
+}
+
+function refreshRunning() {
+  state.running = state.items.some((i) => i.kind === 'run' && ACTIVE.includes(i.status))
+}
+
+function applyEvent(ev) {
+  if (!ev || seenEv.has(ev.id)) return
+  seenEv.add(ev.id)
+  const p = ev.payload || {}
+  switch (ev.type) {
+    case 'message.created': {
+      const m = p.message
+      if (!m || m.role !== 'user') break
+      if (state.items.some((i) => i.kind === 'user' && i.id === m.id)) break
+      state.items.push({ id: m.id, kind: 'user', text: m.content })
+      break
+    }
+    case 'run.created':
+      ensureRun(ev.run_id, { phase: 'planning', status: 'queued' })
+      break
+    case 'run.status':
+      onRunStatus(ev.run_id, p)
+      break
+    case 'step.started': {
+      if (!p.step) break
+      const run = ensureRun(ev.run_id)
+      if (run.steps.some((s) => s.id === p.step.id)) break
+      run.steps.push(mapStep(p.step))
+      break
+    }
+    case 'step.finished': {
+      const run = ensureRun(ev.run_id)
+      const step = run.steps.find((s) => s.id === p.step_id)
+      if (!step) break
+      step.state = p.status === 'done' ? 'done' : 'fail'
+      step.detail = Array.isArray(p.detail) ? p.detail : []
+      step.endedAt = Date.now()
+      step.ms = Math.max(1, step.endedAt - step.startedAt)
+      if (p.status !== 'done') step.open = true
+      break
+    }
+    case 'card.plan':
+      onPlan(ev.run_id, p)
+      break
+    case 'card.version':
+      onVersion(ev.run_id, p.version)
+      break
+    case 'verify.result':
+      onVerify(ev.run_id, p)
+      break
+  }
+}
+
+function onRunStatus(runId, p) {
+  const run = ensureRun(runId)
+  if (p.status) {
+    run.status = p.status
+    run.phase = PHASE[p.status] || run.phase
+  }
+  if (p.intent) run.intent = p.intent
+  if (typeof p.tokens === 'number' && p.tokens > 0) run.tokens = p.tokens
+  if (p.error) run.errorLog = [p.error]
+  if (p.status === 'succeeded' || p.status === 'failed' || p.status === 'cancelled' || p.status === 'declined') {
+    run.endedAt = run.endedAt || Date.now()
+  }
+  refreshRunning()
+}
+
+function onPlan(runId, p) {
+  const run = ensureRun(runId)
+  const plan = p.plan || {}
+  if (plan.intent) run.intent = plan.intent
+  run.plan = { intent: plan.intent, title: plan.title, steps: plan.plan || [], spec: plan.spec }
+  const meta = p.meta || {}
+  const tokens = (meta.input_tokens || 0) + (meta.output_tokens || 0)
+  if (tokens) run.tokens = tokens
+}
+
+function onVersion(runId, v) {
+  if (!v) return
+  const run = ensureRun(runId)
+  if (!state.versions.some((x) => x.id === v.id)) {
+    state.versions.push({
+      id: v.id,
+      number: v.number,
+      label: v.label,
+      summary: v.summary || '',
+      html: v.html || '',
+      createdAt: v.created_at,
+      parentId: v.parent_version_id,
+      runId: v.run_id || runId,
+      size: v.size || 0,
+    })
+  }
+  state.activeVersionId = v.id
+  run.versionId = v.id
+  if (typeof window !== 'undefined' && window.innerWidth < 860) state.mobileTab = 'preview'
+}
+
+function onVerify(runId, p) {
+  const run = ensureRun(runId)
+  run.verifyRound = p.round || 1
+  if (p.passed === false && Array.isArray(p.errors) && p.errors.length) run.errorLog = p.errors
+}
+
+/* ---------------- 项目 / 发送 ---------------- */
+
+export async function bootstrap() {
+  if (state.booted) return
+  state.booted = true
+  let pid = null
+  try {
+    pid = localStorage.getItem(LS_KEY)
+  } catch {
+    /* ignore */
+  }
+  if (!pid) return
+  try {
+    await loadProject(pid)
+  } catch {
+    persistProject(null)
+    state.view = 'welcome'
+  }
+}
+
+async function loadProject(pid) {
+  const proj = await api(`/projects/${pid}`)
+  state.project = { id: proj.id, name: proj.name }
+  state.items = []
+  state.versions = []
+  state.activeVersionId = null
+  state.error = ''
+  seenEv.clear()
+
+  for (const v of [...(proj.versions || [])].reverse()) {
+    state.versions.push({
+      id: v.id,
+      number: v.number,
+      label: v.label,
+      summary: v.summary || '',
+      html: v.html || '',
+      createdAt: v.created_at,
+      parentId: v.parent_version_id,
+      runId: v.run_id,
+      size: v.size || 0,
+    })
+  }
+  state.activeVersionId = proj.active_version_id || state.versions[state.versions.length - 1]?.id || null
+
+  const runsAsc = [...(proj.runs || [])].reverse()
+  const runById = {}
+  for (const r of runsAsc) {
+    const run = reactive({
+      id: r.id,
+      kind: 'run',
+      phase: PHASE[r.status] || 'planning',
+      status: r.status,
+      intent: r.intent || 'create',
+      steps: [],
+      plan: null,
+      errorLog: r.status === 'failed' && r.error ? [r.error] : [],
+      versionId: null,
+      tokens: (r.tokens_in || 0) + (r.tokens_out || 0),
+      startedAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+      endedAt: r.ended_at ? new Date(r.ended_at).getTime() : null,
+      approving: false,
+    })
+    for (const s of r.steps || []) run.steps.push(mapStep(s))
+    const rv = [...state.versions].reverse().find((v) => v.runId === r.id)
+    if (rv) run.versionId = rv.id
+    runById[r.id] = run
+  }
+
+  // 按消息时间线重组：用户气泡 + 携带 Plan 的 run 卡片
+  for (const m of proj.messages || []) {
+    if (m.role === 'user') {
+      state.items.push({ id: m.id, kind: 'user', text: m.content })
+    } else if (m.role === 'card' && m.meta && m.meta.type === 'plan' && runById[m.meta.run_id]) {
+      const run = runById[m.meta.run_id]
+      const plan = m.meta.plan || {}
+      if (plan.intent) run.intent = plan.intent
+      run.plan = { intent: plan.intent, title: plan.title, steps: plan.plan || [], spec: plan.spec }
+      if (!state.items.includes(run)) state.items.push(run)
+    }
+  }
+  for (const r of runsAsc) {
+    const run = runById[r.id]
+    if (!state.items.includes(run)) state.items.push(run)
+  }
+
+  state.view = 'workspace'
+  refreshRunning()
+  openStream(pid)
+}
+
 export function newProject() {
+  closeStream()
+  persistProject(null)
   state.view = 'welcome'
   state.project = null
   state.items = []
@@ -63,406 +386,164 @@ export function newProject() {
   state.activeVersionId = null
   state.running = false
   state.mobileTab = 'chat'
+  state.error = ''
 }
-
-/* ---------------- 发送与运行 ---------------- */
 
 export async function sendMessage(rawText) {
   const text = (rawText || '').trim()
   if (!text || state.running) return
+  state.error = ''
   if (state.view === 'welcome') {
     state.view = 'workspace'
-    state.project = { id: uid('p'), name: deriveName(text) }
+    state.project = { id: null, name: deriveName(text) }
   }
   state.mobileTab = 'chat'
-  state.items.push({ id: uid('m'), kind: 'user', text })
-
-  const run = reactive({
-    id: uid('r'),
-    kind: 'run',
-    mode: 'normal',
-    intent: state.versions.length ? 'modify' : 'create',
-    phase: 'planning',
-    steps: [],
-    plan: null,
-    errorLog: [],
-    versionId: null,
-    tokens: 0,
-    cancelled: false,
-    startedAt: Date.now(),
-    endedAt: null,
-    _resolve: null,
-  })
-  state.items.push(run)
   state.running = true
   try {
-    await executeRun(run, text)
-  } finally {
-    if (run.phase !== 'waiting') state.running = false
-  }
-}
-
-function addStep(run, agent, title) {
-  const step = reactive({
-    id: uid('s'),
-    agent,
-    title,
-    state: 'run',
-    detail: [],
-    open: false,
-    startedAt: Date.now(),
-    ms: null,
-  })
-  run.steps.push(step)
-  return step
-}
-
-function endStep(step, ok = true) {
-  step.ms = Math.max(120, Math.round(now() - (step._t || (step._t = now()))))
-  step.state = ok ? 'done' : 'fail'
-}
-// 记录步骤开始时间（供耗时展示）
-function tickStep(step) {
-  step._t = now()
-}
-
-function wait(ms, run) {
-  return new Promise((res) => setTimeout(() => res(!run || !run.cancelled), ms))
-}
-
-function cancelRun(run) {
-  run.cancelled = true
-  if (run._resolve) {
-    const r = run._resolve
-    run._resolve = null
-    r(false)
-  }
-}
-
-export function stopRun() {
-  const run = [...state.items].reverse().find((i) => i.kind === 'run' && ['planning', 'running', 'verifying', 'fixing', 'waiting'].includes(i.phase))
-  if (!run) return
-  cancelRun(run)
-  run.phase = 'cancelled'
-  run.endedAt = Date.now()
-  state.running = false
-}
-
-export function approveRun(runId) {
-  const run = state.items.find((i) => i.id === runId)
-  if (!run || !run._resolve) return
-  const r = run._resolve
-  run._resolve = null
-  r(true)
-}
-
-export function declineRun(runId) {
-  const run = state.items.find((i) => i.id === runId)
-  if (!run || !run._resolve) return
-  const r = run._resolve
-  run._resolve = null
-  r(false)
-}
-
-async function executeRun(run, text) {
-  if (run.mode === 'incident') return executeIncident(run)
-
-  /* ---- 1. Mike 规划 ---- */
-  run.phase = 'planning'
-  const mike = addStep(run, 'mike', '理解需求，产出计划与 Spec')
-  tickStep(mike)
-  if (!(await wait(900, run))) return
-  const plan = buildPlan(text, run.intent)
-  mike.detail = [
-    '意图识别：' + (run.intent === 'create' ? '新建应用' : '增量修改'),
-    'Spec：' + plan.spec.sections.map((s) => s.name).join(' / '),
-  ]
-  endStep(mike, true)
-  run.plan = plan
-  run.phase = 'waiting'
-
-  if (run.intent === 'create') {
-    const approved = await new Promise((res) => (run._resolve = res))
-    if (run.cancelled) return
-    if (!approved) {
-      run.phase = 'declined'
-      run.endedAt = Date.now()
-      state.running = false
-      return
+    if (!state.project?.id) {
+      const proj = await api('/projects', { method: 'POST', body: { name: deriveName(text) } })
+      state.project = { id: proj.id, name: proj.name }
+      persistProject(proj.id)
+      openStream(proj.id)
     }
-  } else {
-    await wait(300, run)
-    if (run.cancelled) return
+    const res = await api(`/projects/${state.project.id}/messages`, { method: 'POST', body: { content: text } })
+    ensureRun(res.run_id, { phase: 'planning', status: 'queued', intent: state.versions.length ? 'modify' : 'create' })
+  } catch (err) {
+    state.running = false
+    state.error = err.status === 409 ? err.message : `发送失败：${err.message}`
+    if (!state.project?.id) {
+      state.view = 'welcome'
+      state.project = null
+    }
   }
-
-  await generate(run, text)
 }
 
-async function generate(run, text) {
-  /* ---- 2. Alex 生成 / 修改 ---- */
-  run.phase = 'running'
-  if (run.intent === 'modify') {
-    const read = addStep(run, 'alex', '读取当前版本并应用修改')
-    tickStep(read)
-    read.detail = ['read_file("index.html")', '分析改动范围：局部修改，不重写其余区块']
-    if (!(await wait(900, run))) return
-    endStep(read, true)
+/* ---------------- 审批 / 停止 ---------------- */
+
+export async function approveRun(runId) {
+  const run = state.items.find((i) => i.kind === 'run' && i.id === runId)
+  if (!run || run.approving) return
+  run.approving = true
+  state.error = ''
+  try {
+    await api(`/runs/${runId}/approve`, { method: 'POST' })
+    if (run.phase === 'waiting') {
+      run.phase = 'running'
+      run.status = 'approved'
+    }
+    state.running = true
+  } catch (err) {
+    state.error = `批准失败：${err.message}`
+  } finally {
+    run.approving = false
   }
-
-  const write = addStep(run, 'alex', run.intent === 'create' ? '编写页面并写入 index.html' : '写入修改后的 index.html')
-  tickStep(write)
-  write.detail = ['write_file("index.html", ...)']
-  if (!(await wait(run.intent === 'create' ? 1500 : 1300, run))) return
-  const html = buildHtml(text, run.intent)
-  const v = createVersion(run, run.intent === 'create' ? '首版生成：' + summarize(text) : '按指令修改：' + summarize(text), html)
-  write.detail.push('已生成 ' + v.label + ' · ' + Math.round(html.length / 1024) + ' KB')
-  endStep(write, true)
-
-  /* ---- 3. Verifier 校验 ---- */
-  await verify(run)
 }
 
-async function verify(run, round = 1) {
-  run.phase = 'verifying'
-  const v = addStep(run, 'verifier', round === 1 ? '构建与运行时检查' : '二次校验')
-  tickStep(v)
-  if (!(await wait(950, run))) return
-
-  if (state.injectError && round === 1) {
-    state.injectError = false
-    v.detail = [
-      '✕ Uncaught TypeError: Cannot read properties of null (reading \'addEventListener\')',
-      '    at index.html:214:18',
-      '✕ 捕获到 1 个运行时错误，交由 Alex 修复',
-    ]
-    endStep(v, false)
-    run.errorLog = [...v.detail]
-    await repair(run)
-    return
+export async function declineRun(runId) {
+  const run = state.items.find((i) => i.kind === 'run' && i.id === runId)
+  if (!run || run.approving) return
+  run.approving = true
+  state.error = ''
+  try {
+    await api(`/runs/${runId}/decline`, { method: 'POST' })
+    run.phase = 'declined'
+    run.status = 'declined'
+    run.endedAt = Date.now()
+    refreshRunning()
+  } catch (err) {
+    state.error = `操作失败：${err.message}`
+  } finally {
+    run.approving = false
   }
-
-  v.detail = ['静态检查：HTML 结构完整', '运行时捕获：0 个错误']
-  endStep(v, true)
-  finishRun(run)
 }
 
-async function repair(run) {
-  run.phase = 'fixing'
-  const fix = addStep(run, 'alex', '根据错误日志自动修复')
-  tickStep(fix)
-  fix.detail = ['定位到初始化顺序问题：DOM 尚未就绪时绑定事件', '将事件绑定移入 DOMContentLoaded 回调']
-  if (!(await wait(1500, run))) return
-  const html = buildHtml('修正空引用与事件绑定时机', 'repair')
-  const v = createVersion(run, '自动修复运行时错误（空引用保护）', html)
-  fix.detail.push('已写入 ' + v.label + '，准备重新校验')
-  endStep(fix, true)
-  await verify(run, 2)
+export async function stopRun() {
+  const run = [...state.items].reverse().find((i) => i.kind === 'run' && ['planning', 'waiting', 'running', 'verifying', 'fixing'].includes(i.phase))
+  if (!run) return
+  state.error = ''
+  try {
+    await api(`/runs/${run.id}/cancel`, { method: 'POST' })
+    run.phase = 'cancelled'
+    run.status = 'cancelled'
+    run.endedAt = Date.now()
+    refreshRunning()
+  } catch (err) {
+    state.error = `停止失败：${err.message}`
+  }
 }
 
-function finishRun(run) {
-  const elapsed = Date.now() - run.startedAt
-  run.phase = 'done'
-  run.endedAt = Date.now()
-  run.tokens = 1600 + Math.round(elapsed / 8) + Math.round(Math.random() * 260)
-  state.running = false
+/* ---------------- 运行时错误 → 真实自动修复 ---------------- */
+
+async function postRuntimeError(runId, payload) {
+  state.error = ''
+  try {
+    await api(`/runs/${runId}/runtime-errors`, { method: 'POST', body: payload })
+    state.running = true
+  } catch (err) {
+    state.error = err.status === 409 ? err.message : `上报运行时错误失败：${err.message}`
+  }
 }
 
-/* ---------------- 演示：注入运行时错误 ---------------- */
-export async function simulateIncident() {
-  if (state.running || !state.versions.length) return
-  state.items.push({ id: uid('m'), kind: 'user', text: '（演示）页面好像报错了，帮我看看并处理一下' })
-  const run = reactive({
-    id: uid('r'),
-    kind: 'run',
-    mode: 'incident',
-    intent: 'repair',
-    phase: 'verifying',
-    steps: [],
-    plan: null,
-    errorLog: [],
-    versionId: null,
-    tokens: 0,
-    cancelled: false,
-    startedAt: Date.now(),
-    endedAt: null,
+function reportFromPreview(payload) {
+  if (state.running || !payload || !payload.message) return
+  const v = activeVersion.value
+  if (!v?.runId) return
+  const run = state.items.find((i) => i.kind === 'run' && i.id === v.runId)
+  if (!run || run.phase !== 'done') return
+  postRuntimeError(v.runId, {
+    message: String(payload.message).slice(0, 500),
+    source: payload.source ? String(payload.source).slice(0, 200) : 'index.html',
+    lineno: Number(payload.lineno) || 0,
+    colno: Number(payload.colno) || 0,
+    stack: payload.stack ? String(payload.stack).slice(0, 1500) : undefined,
   })
-  state.items.push(run)
-  state.running = true
-  state.mobileTab = 'chat'
-  await executeIncident(run)
-  state.running = false
 }
 
-async function executeIncident(run) {
-  const v = addStep(run, 'verifier', '检测到运行时异常')
-  tickStep(v)
-  if (!(await wait(800, run))) return
-  v.detail = [
-    "Uncaught TypeError: Cannot read properties of null (reading 'addEventListener')",
-    '    at index.html:214:18',
-    '错误计数：1',
-  ]
-  endStep(v, false)
-  run.errorLog = [...v.detail]
-  await repair(run)
+if (typeof window !== 'undefined') {
+  // 预览 iframe（sandbox，无 same-origin）里注入的脚本通过 postMessage 上报 onerror / unhandledrejection
+  window.addEventListener('message', (e) => {
+    const d = e.data
+    if (!d || d.source !== 'atoms-preview' || d.type !== 'runtime-error') return
+    reportFromPreview(d.payload)
+  })
 }
 
-/* ---------------- 版本 ---------------- */
-function createVersion(run, summary, html) {
-  const number = state.versions.length + 1
-  const version = {
-    id: uid('v'),
-    number,
-    label: 'v' + number,
-    summary,
-    html,
-    parentId: state.activeVersionId,
-    createdAt: Date.now(),
-    runId: run.id,
-  }
-  state.versions.push(version)
-  state.activeVersionId = version.id
-  run.versionId = version.id
-  if (typeof window !== 'undefined' && window.innerWidth < 860) state.mobileTab = 'preview'
-  return version
+/** 工具栏「演示自修复」：上报一条模拟运行时错误，走真实 Verifier → Alex 修复链路 */
+export async function simulateIncident() {
+  const v = activeVersion.value
+  if (!v || !v.runId || state.running) return
+  const run = state.items.find((i) => i.kind === 'run' && i.id === v.runId)
+  if (!run || run.phase !== 'done') return
+  await postRuntimeError(v.runId, {
+    message: "TypeError: Cannot read properties of null (reading 'addEventListener')",
+    source: 'index.html',
+    lineno: 214,
+    colno: 18,
+  })
 }
+
+/* ---------------- 版本 / 预览 / 导出 ---------------- */
 
 export function setActiveVersion(id) {
-  if (state.versions.some((v) => v.id === id)) state.activeVersionId = id
+  if (!state.versions.some((v) => v.id === id)) return
+  state.activeVersionId = id
+  if (state.project?.id) {
+    api(`/projects/${state.project.id}/rollback`, { method: 'POST', body: { version_id: id } }).catch(() => {})
+  }
+}
+
+export function previewSrc(v = activeVersion.value) {
+  if (!v || !state.project?.id) return ''
+  return `/preview/${state.project.id}/${v.id}/index.html`
 }
 
 export function exportActiveVersion() {
   const v = activeVersion.value
   if (!v) return
-  const blob = new Blob([v.html], { type: 'text/html;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
-  a.href = url
-  a.download = (state.project?.name || 'atoms-app') + '-' + v.label + '.html'
+  a.href = `${API}/versions/${v.id}/download`
+  a.download = ''
+  document.body.appendChild(a)
   a.click()
-  URL.revokeObjectURL(url)
-}
-
-/* ---------------- 内容构造（Mock） ---------------- */
-function summarize(text) {
-  const t = text.replace(/\s+/g, ' ').trim()
-  return t.length > 22 ? t.slice(0, 22) + '…' : t
-}
-
-function pickKind(text) {
-  if (/待办|todo|任务/i.test(text)) return 'todo'
-  if (/作品集|设计师|portfolio/i.test(text)) return 'portfolio'
-  return 'landing'
-}
-
-function buildPlan(text, intent) {
-  if (intent === 'modify') {
-    return {
-      intent: 'modify',
-      title: '修改计划',
-      steps: [
-        { title: '读取当前版本并确认改动范围', owner: 'alex', detail: '只修改指令涉及的区块，保留其余功能' },
-        { title: '应用修改并写入新版本', owner: 'alex', detail: '生成新版本，不改写无关代码' },
-        { title: '重新校验并预览', owner: 'verifier', detail: '静态检查 + 运行时错误捕获' },
-      ],
-      spec: {
-        summary: summarize(text),
-        sections: [{ name: '局部修改', goal: '精确命中指令提到的元素与样式' }],
-        features: [summarize(text)],
-        style: { vibe: '保持原风格', palette: /深色|暗/.test(text) ? '切换为暗色' : '沿用当前', font: '沿用当前' },
-        acceptance: ['指令涉及的改动生效', '原有功能保持可用', '无新增运行时错误'],
-      },
-    }
-  }
-  const kind = pickKind(text)
-  if (kind === 'todo') {
-    return {
-      intent: 'create',
-      title: '极简待办应用',
-      steps: [
-        { title: '搭建页面结构：标题、输入区、列表、统计', owner: 'alex', detail: '单文件自包含 HTML' },
-        { title: '实现交互：添加 / 勾选 / 删除 / 筛选', owner: 'alex', detail: '纯原生 JS，无外部依赖' },
-        { title: '校验与预览', owner: 'verifier', detail: '检查结构完整性与运行时错误' },
-      ],
-      spec: {
-        summary: '一个打开即用的极简待办工具，专注当下三件事',
-        sections: [
-          { name: 'Header', goal: '标题与剩余数量统计' },
-          { name: 'Composer', goal: '输入框 + 添加按钮（回车提交）' },
-          { name: 'List', goal: '任务列表，支持勾选、删除' },
-          { name: 'Filter', goal: '全部 / 进行中 / 已完成' },
-        ],
-        features: ['添加任务（按钮或回车）', '勾选完成并划线', '悬停删除任务', '三种筛选视图切换'],
-        style: { vibe: 'minimal', palette: '靛蓝 + 浅灰', font: 'system sans' },
-        acceptance: ['可添加、勾选、删除任务', '筛选切换正确', '页面无运行时报错'],
-      },
-    }
-  }
-  if (kind === 'portfolio') {
-    return {
-      intent: 'create',
-      title: '个人作品集',
-      steps: [
-        { title: '搭建个人介绍与作品区结构', owner: 'alex', detail: '编辑感杂志排版' },
-        { title: '填充作品卡片与联系信息', owner: 'alex', detail: '响应式两栏/单栏切换' },
-        { title: '校验与预览', owner: 'verifier', detail: '检查结构完整性与运行时错误' },
-      ],
-      spec: {
-        summary: '面向产品设计师的单页作品集，克制、有呼吸感',
-        sections: [
-          { name: 'Hero', goal: '姓名、一句话定位、接单状态' },
-          { name: 'Works', goal: '4 个作品卡片（含封面与一句话说明）' },
-          { name: 'About', goal: '简介与联系邮箱' },
-        ],
-        features: ['作品卡片悬停反馈', '移动端单栏适配', '邮箱直达链接'],
-        style: { vibe: 'editorial', palette: '暖白 + 墨黑', font: 'sans + serif 标题感' },
-        acceptance: ['作品与联系方式完整展示', '窄屏不溢出'],
-      },
-    }
-  }
-  return {
-    intent: 'create',
-    title: 'SaaS 落地页',
-    steps: [
-      { title: '搭建导航与 Hero 区', owner: 'alex', detail: '主张、副文案、双 CTA' },
-      { title: '编写卖点卡片与三档定价', owner: 'alex', detail: 'Pro 档高亮展示' },
-      { title: '校验与预览', owner: 'verifier', detail: '检查结构完整性与运行时错误' },
-    ],
-    spec: {
-      summary: '为数据看板产品 Flux 打造的转化型落地页',
-      sections: [
-        { name: 'Nav', goal: '品牌、锚点导航、试用按钮' },
-        { name: 'Hero', goal: '一句话价值主张 + 双 CTA + 数据预览' },
-        { name: 'Features', goal: '三张卖点卡片' },
-        { name: 'Pricing', goal: '三档价格，Pro 高亮' },
-      ],
-      features: ['锚点平滑滚动', 'CTA 跳转到定价区', '响应式卡片布局'],
-      style: { vibe: 'modern-dark', palette: '深空黑 + 电光紫 + 薄荷绿', font: 'system sans' },
-      acceptance: ['导航、Hero、卖点、定价区块完整', 'CTA 可点击并滚动到目标区'],
-    },
-  }
-}
-
-function currentHtml() {
-  return state.versions.find((v) => v.id === state.activeVersionId)?.html || ''
-}
-
-function buildHtml(text, intent) {
-  const name = state.project?.name || ''
-  const isTodo = name.includes('待办') || pickKind(text) === 'todo'
-  const isPortfolio = name.includes('作品集') || pickKind(text) === 'portfolio'
-  if (intent === 'repair') {
-    if (isTodo) return todoHtml({ dark: currentHtml().includes('#0f1115'), fixed: currentHtml().includes('position:fixed'), repaired: true })
-    if (isPortfolio) return portfolioHtml()
-    return landingHtml()
-  }
-  if (isTodo) {
-    const cur = currentHtml()
-    return todoHtml({
-      dark: /深色|暗/.test(text) || cur.includes('#0f1115'),
-      fixed: /固定|底部/.test(text) || cur.includes('position:fixed'),
-    })
-  }
-  if (isPortfolio) return portfolioHtml()
-  return landingHtml()
+  a.remove()
 }

@@ -72,6 +72,10 @@ watch(
     </div>
 
     <footer class="composer-wrap">
+      <div v-if="state.error" class="err-banner" role="alert">
+        <span>{{ state.error }}</span>
+        <button class="err-x" title="关闭" @click="state.error = ''">×</button>
+      </div>
       <button v-if="suggestion" class="suggest" :disabled="state.running" @click="useSuggestion">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6L8 2z"/></svg>
         <span class="sg-label">试试</span>
@@ -115,6 +119,14 @@ watch(
 }
 
 .composer-wrap { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); background: linear-gradient(180deg, rgba(15, 17, 23, 0), var(--bg-soft) 28%); }
+.err-banner {
+  display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; padding: 7px 10px;
+  border-radius: 9px; border: 1px solid rgba(248, 113, 113, 0.3); background: var(--red-soft);
+  color: #ffc2c2; font-size: 12px; line-height: 1.5; word-break: break-word;
+}
+.err-banner span { flex: 1; min-width: 0; }
+.err-x { flex: none; border: none; background: transparent; color: #ffb4b4; font-size: 15px; line-height: 1; padding: 0 2px; cursor: pointer; }
+.err-x:hover { color: #fff; }
 .suggest {
   width: 100%; display: flex; align-items: center; gap: 7px; margin-bottom: 8px;
   padding: 7px 10px; border-radius: 9px; background: rgba(157, 140, 255, 0.07);

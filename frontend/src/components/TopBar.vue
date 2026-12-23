@@ -32,7 +32,7 @@ function exportActive() {
       <span v-if="totalTokens" class="pill mono" title="本次会话累计 tokens">tokens {{ fmt(totalTokens) }}</span>
       <button class="btn" :disabled="!activeVersion" @click="exportActive">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8m0 0L5 7m3 3 3-3M2.5 12.5v.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-.5"/></svg>
-        导出 HTML
+        导出 ZIP
       </button>
       <button class="btn" @click="newProject">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>

@@ -1,11 +1,11 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, activeVersion, setActiveVersion, simulateIncident } from '../store'
+import { state, activeVersion, setActiveVersion, simulateIncident, previewSrc } from '../store'
 
 const device = ref('desktop')
 const refreshKey = ref(0)
 const mobileFrame = computed(() => device.value === 'mobile')
-const html = computed(() => activeVersion.value?.html || '')
+const src = computed(() => previewSrc(activeVersion.value))
 const iframeKey = computed(() => (activeVersion.value ? activeVersion.value.id + ':' + refreshKey.value + ':' + device.value : 'none'))
 
 function refresh() {
@@ -13,12 +13,8 @@ function refresh() {
 }
 
 function openNew() {
-  if (!html.value) return
-  const w = window.open('', '_blank')
-  if (!w) return
-  w.document.open()
-  w.document.write(html.value)
-  w.document.close()
+  if (!src.value) return
+  window.open(src.value, '_blank', 'noopener')
 }
 </script>
 
@@ -45,7 +41,7 @@ function openNew() {
         </button>
       </div>
 
-      <button class="btn sm repair" :disabled="!state.versions.length || state.running" title="模拟一次运行时错误，观察 Verifier 与 Alex 自动修复" @click="simulateIncident">
+      <button class="btn sm repair" :disabled="!state.versions.length || state.running" title="向当前版本上报一条模拟运行时错误，触发 Verifier 与 Alex 真实自动修复" @click="simulateIncident">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5l1.1 2.4 2.6.3-1.9 1.8.5 2.6L8 8.3 5.7 9.6l.5-2.6L4.3 5.2l2.6-.3L8 2.5z"/><path d="M3 13.5h10"/></svg>
         演示自修复
       </button>
@@ -66,7 +62,7 @@ function openNew() {
           </div>
           <iframe
             :key="iframeKey"
-            :srcdoc="html"
+            :src="src"
             :title="'预览 ' + activeVersion.label"
             sandbox="allow-scripts allow-forms allow-modals allow-popups"
           ></iframe>

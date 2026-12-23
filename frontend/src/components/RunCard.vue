@@ -83,9 +83,9 @@ function toggle(step) {
         </div>
       </div>
 
-      <div v-if="run.errorLog.length && run.phase === 'fixing'" class="err-box">
+      <div v-if="run.errorLog.length && ['fixing', 'failed'].includes(run.phase)" class="err-box">
         <div class="err-head">
-          <span class="err-dot"></span>Verifier 捕获到运行时错误
+          <span class="err-dot"></span>{{ run.phase === 'failed' ? '执行失败' : 'Verifier 捕获到错误，Alex 正在修复' }}
         </div>
         <pre class="mono">{{ run.errorLog.join('\n') }}</pre>
       </div>
@@ -102,7 +102,8 @@ function toggle(step) {
           <span class="card-s">Mike · Team Leader</span>
         </span>
         <span v-if="run.phase === 'waiting'" class="pill amber"><span class="dot"></span>待批准</span>
-        <span v-else class="pill green"><span class="dot"></span>已批准</span>
+        <span v-else-if="['running', 'verifying', 'fixing', 'done'].includes(run.phase)" class="pill green"><span class="dot"></span>已批准</span>
+        <span v-else class="pill"><span class="dot"></span>{{ run.phase === 'declined' ? '已放弃' : '未执行' }}</span>
       </header>
 
       <ol class="plan-steps">
@@ -138,16 +139,19 @@ function toggle(step) {
         </div>
       </div>
 
-      <footer v-if="run.phase === 'waiting' && run.intent === 'create'" class="plan-actions">
-        <button class="btn primary" @click="approveRun(run.id)">
+      <footer v-if="run.phase === 'waiting'" class="plan-actions">
+        <button class="btn primary" :disabled="run.approving" @click="approveRun(run.id)">
           <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7.5"/></svg>
-          Approve 批准生成
+          {{ run.intent === 'create' ? 'Approve 批准生成' : 'Approve 批准修改' }}
         </button>
-        <button class="btn" @click="declineRun(run.id)">Decline</button>
-        <span class="action-hint">批准后 Alex 开始编写代码</span>
+        <button class="btn" :disabled="run.approving" @click="declineRun(run.id)">Decline</button>
+        <span class="action-hint">批准后 Alex 开始{{ run.intent === 'create' ? '编写代码' : '应用修改' }}</span>
       </footer>
       <footer v-else-if="run.phase === 'declined'" class="plan-actions declined">
-        <span>已 Decline：调整描述后重新发送即可，或点击 Approve 继续</span>
+        <span>已 Decline：调整描述后重新发送即可</span>
+      </footer>
+      <footer v-else-if="run.phase === 'cancelled'" class="plan-actions declined">
+        <span>已停止本次生成，不会产生新版本</span>
       </footer>
     </section>
 
@@ -164,8 +168,8 @@ function toggle(step) {
       <button v-else class="btn sm" @click="setActiveVersion(version.id)">查看</button>
     </section>
 
-    <!-- 停止 / 取消提示 -->
-    <div v-if="run.phase === 'cancelled'" class="notice">已停止本次生成，不会产生新版本。</div>
+    <!-- 停止 / 取消提示（无 Plan 卡片的早期取消） -->
+    <div v-if="run.phase === 'cancelled' && !run.plan" class="notice">已停止本次生成，不会产生新版本。</div>
   </article>
 </template>
 

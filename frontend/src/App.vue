@@ -1,10 +1,15 @@
 <script setup>
-import { state } from './store'
+import { onMounted } from 'vue'
+import { state, bootstrap } from './store'
 import TopBar from './components/TopBar.vue'
 import WelcomeView from './components/WelcomeView.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
 import SidePanel from './components/SidePanel.vue'
+
+onMounted(() => {
+  bootstrap()
+})
 </script>
 
 <template>
