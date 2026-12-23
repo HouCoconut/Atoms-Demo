@@ -232,4 +232,9 @@ function startSideDrag(e) {
   .divider { margin: 2px 0; width: 100%; }
   .new-chat { width: 34px; height: 32px; margin: 0; padding: 0; justify-content: center; }
 }
+
+/* 手机端隐藏整个侧栏（logo + 新建对话 + 历史），欢迎页不再被 56px 图标栏占位，工作台的新建入口移到页签栏 */
+@media (max-width: 860px) {
+  .side { display: none; }
+}
 </style>

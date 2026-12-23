@@ -5,6 +5,7 @@ import {
   bootstrap,
   closeDrawer,
   toggleSidebar,
+  newProject,
   setChatWidth,
   resetChatWidth,
   setDrawerWidth,
@@ -64,6 +65,10 @@ function startDrawerDrag(e) {
           <button :class="{ on: state.mobileTab === 'preview' }" @click="state.mobileTab = 'preview'">
             预览
             <i v-if="state.versions.length">{{ state.versions.length }}</i>
+          </button>
+          <button class="mb-new" type="button" title="新建对话" aria-label="新建对话" @click="newProject()">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 2.2v7.6M2.2 6h7.6" /></svg>
+            新建
           </button>
         </nav>
         <div class="workspace" :style="{ '--chat-w': state.chatWidth + 'px' }">
@@ -186,6 +191,8 @@ function startDrawerDrag(e) {
   .pane.hidden { display: none; }
   .pane-chat { border-right: none; }
   .resizer-chat { display: none; }
+  /* 手机端直接隐藏最左侧侧栏（含折叠后的恢复条），新建对话收到页签栏右侧 */
+  .side-restore { display: none; }
   .mobile-bar {
     display: flex; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: #0c0e13;
   }
@@ -194,6 +201,8 @@ function startDrawerDrag(e) {
     color: var(--dim); font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   }
   .mobile-bar button.on { background: var(--panel-3); color: var(--text); border-color: var(--line-2); }
+  .mobile-bar .mb-new { flex: none; padding: 0 11px; gap: 4px; color: var(--sub); border-color: var(--line); }
+  .mobile-bar .mb-new svg { width: 10px; height: 10px; }
   .mobile-bar i { font-style: normal; font-size: 10px; font-family: var(--mono); background: #2a3044; border-radius: 6px; padding: 1px 5px; color: #b6c0d6; }
 }
 </style>

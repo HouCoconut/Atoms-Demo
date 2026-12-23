@@ -82,7 +82,7 @@ function focusBox() {
 }
 .inner { position: relative; width: 100%; max-width: 760px; text-align: center; animation: fadeUp 0.4s ease both; }
 h1 { font-size: 40px; line-height: 1.18; letter-spacing: -0.035em; margin: 0 0 28px; font-weight: 650; }
-h1 span { background: linear-gradient(95deg, #b7abff 10%, #8f7dff 45%, #7ee7a8 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+h1 span { display: inline-block; background: linear-gradient(95deg, #b7abff 10%, #8f7dff 45%, #7ee7a8 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 .composer {
   text-align: left; background: var(--panel); border: 1px solid var(--line-2);
