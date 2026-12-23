@@ -32,38 +32,42 @@ function focusBox() {
   <main class="welcome">
     <div class="glow"></div>
     <div class="inner">
-      <h1>把想法，<span>变成可运行的应用</span></h1>
+      <section class="hero">
+        <h1>把想法，<br /><span>变成可运行的应用</span></h1>
+      </section>
 
-      <div class="composer">
-        <textarea
-          ref="box"
-          v-model="draft"
-          rows="2"
-          placeholder="描述你想做的应用，例如：做一个极简待办应用…"
-          @keydown="onKey"
-        ></textarea>
-        <div class="composer-bar">
-          <button class="btn primary send" :disabled="!draft.trim()" @click="submit">
-            开始生成
-            <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12V4m0 0L4.5 7.5M8 4l3.5 3.5"/></svg>
+      <section class="panel">
+        <div class="composer">
+          <textarea
+            ref="box"
+            v-model="draft"
+            rows="3"
+            placeholder="描述你想做的应用，例如：做一个极简待办应用…"
+            @keydown="onKey"
+          ></textarea>
+          <div class="composer-bar">
+            <button class="btn primary send" :disabled="!draft.trim()" @click="submit">
+              开始生成
+              <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12V4m0 0L4.5 7.5M8 4l3.5 3.5"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="presets">
+          <button v-for="p in PRESETS" :key="p.id" class="preset" @click="usePreset(p)">
+            <span class="p-icon" :class="p.id">
+              <svg v-if="p.id === 'todo'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="3"/><path d="M6.5 10l2.2 2.2 4.6-4.7"/></svg>
+              <svg v-else-if="p.id === 'landing'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="3"/><path d="M3 7.5h14M6.5 11h4M6.5 13.5h7"/></svg>
+              <svg v-else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7" r="2.6"/><path d="M4.5 16.5c.6-2.8 2.8-4.3 5.5-4.3s4.9 1.5 5.5 4.3"/></svg>
+            </span>
+            <span class="p-text">
+              <strong>{{ p.title }}</strong>
+              <small>{{ p.desc }}</small>
+            </span>
+            <svg class="p-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
           </button>
         </div>
-      </div>
-
-      <div class="presets">
-        <button v-for="p in PRESETS" :key="p.id" class="preset" @click="usePreset(p)">
-          <span class="p-icon" :class="p.id">
-            <svg v-if="p.id === 'todo'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="3"/><path d="M6.5 10l2.2 2.2 4.6-4.7"/></svg>
-            <svg v-else-if="p.id === 'landing'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="3"/><path d="M3 7.5h14M6.5 11h4M6.5 13.5h7"/></svg>
-            <svg v-else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7" r="2.6"/><path d="M4.5 16.5c.6-2.8 2.8-4.3 5.5-4.3s4.9 1.5 5.5 4.3"/></svg>
-          </span>
-          <span class="p-text">
-            <strong>{{ p.title }}</strong>
-            <small>{{ p.desc }}</small>
-          </span>
-          <svg class="p-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
-        </button>
-      </div>
+      </section>
     </div>
   </main>
 </template>
@@ -77,12 +81,19 @@ function focusBox() {
 .glow {
   position: absolute; inset: 0; pointer-events: none;
   background:
-    radial-gradient(600px 300px at 50% 8%, rgba(124, 108, 246, 0.16), transparent 70%),
-    radial-gradient(500px 260px at 78% 70%, rgba(74, 222, 128, 0.05), transparent 70%);
+    radial-gradient(640px 420px at 22% 42%, rgba(124, 108, 246, 0.17), transparent 68%),
+    radial-gradient(520px 300px at 82% 76%, rgba(74, 222, 128, 0.06), transparent 70%);
 }
-.inner { position: relative; width: 100%; max-width: 760px; text-align: center; animation: fadeUp 0.4s ease both; }
-h1 { font-size: 40px; line-height: 1.18; letter-spacing: -0.035em; margin: 0 0 28px; font-weight: 650; }
+.inner {
+  position: relative; width: 100%; max-width: 1060px;
+  display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  align-items: center; gap: 64px;
+  animation: fadeUp 0.4s ease both;
+}
+.hero { min-width: 0; }
+h1 { font-size: 46px; line-height: 1.16; letter-spacing: -0.035em; margin: 0; font-weight: 650; }
 h1 span { background: linear-gradient(95deg, #b7abff 10%, #8f7dff 45%, #7ee7a8 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.panel { min-width: 0; }
 
 .composer {
   text-align: left; background: var(--panel); border: 1px solid var(--line-2);
@@ -99,7 +110,7 @@ textarea::placeholder { color: #5d6578; }
 .composer-bar { display: flex; align-items: center; justify-content: flex-end; margin-top: 6px; padding: 0 2px; }
 .send { height: 34px; padding: 0 14px; }
 
-.presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 18px; text-align: left; }
+.presets { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 14px; text-align: left; }
 .preset {
   display: flex; align-items: center; gap: 10px; padding: 12px;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-md);
@@ -117,8 +128,10 @@ textarea::placeholder { color: #5d6578; }
 .p-arrow { width: 14px; height: 14px; color: #4a5265; flex: none; transition: 0.16s; }
 .preset:hover .p-arrow { color: var(--accent); }
 
-@media (max-width: 760px) {
-  h1 { font-size: 30px; }
-  .presets { grid-template-columns: 1fr; }
+@media (max-width: 900px) {
+  .inner { grid-template-columns: 1fr; gap: 26px; max-width: 620px; }
+  .hero { text-align: center; }
+  h1 { font-size: 32px; }
+  h1 br { display: none; }
 }
 </style>
