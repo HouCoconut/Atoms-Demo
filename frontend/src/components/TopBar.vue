@@ -61,25 +61,23 @@ function startSideDrag(e) {
   <aside class="side" :style="{ '--side-w': state.sideWidth + 'px' }">
     <div class="sidebar">
     <div class="side-head">
-      <button class="brand" title="回到首页" @click="newProject">
+      <div class="brand">
         <span class="mark"><i></i></span>
         <span class="brand-name">Atoms</span>
-      </button>
+      </div>
       <button class="side-toggle" type="button" title="折叠侧栏" aria-label="折叠侧栏" @click="toggleSidebar()">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.8" width="12" height="10.4" rx="2" /><path d="M6 2.8v10.4" /></svg>
       </button>
     </div>
 
-    <template v-if="state.view === 'workspace'">
-      <div class="divider"></div>
+    <div class="divider"></div>
 
-      <button class="new-chat" type="button" title="新建对话" @click="newProject">
-        <span class="nc-plus" aria-hidden="true">
-          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 2.2v7.6M2.2 6h7.6" /></svg>
-        </span>
-        <span class="label">新建对话</span>
-      </button>
-    </template>
+    <button class="new-chat" type="button" title="新建对话" @click="newProject">
+      <span class="nc-plus" aria-hidden="true">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 2.2v7.6M2.2 6h7.6" /></svg>
+      </span>
+      <span class="label">新建对话</span>
+    </button>
 
     <div class="divider"></div>
 
