@@ -21,13 +21,22 @@ class Settings:
     mike_temperature: float = 0.1
     mike_timeout_s: float = 120.0
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
+    # PostgreSQL
+    pg_host: str = "127.0.0.1"
+    pg_port: int = 5432
+    pg_user: str = "postgres"
+    pg_password: str = ""
+    pg_db: str = "atoms_demo"
+    # Redis
+    redis_host: str = "127.0.0.1"
+    redis_port: int = 6379
+    redis_db: int = 0
+    redis_prefix: str = "atoms:"
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    origins = os.getenv(
-        "ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-    )
+    origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
     return Settings(
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
@@ -36,4 +45,13 @@ def get_settings() -> Settings:
         mike_temperature=float(os.getenv("MIKE_TEMPERATURE", "0.1")),
         mike_timeout_s=float(os.getenv("MIKE_TIMEOUT_S", "120")),
         allowed_origins=tuple(o.strip() for o in origins.split(",") if o.strip()),
+        pg_host=os.getenv("POSTGRESQL_HOST", "127.0.0.1"),
+        pg_port=int(os.getenv("POSTGRESQL_PORT", "5432")),
+        pg_user=os.getenv("POSTGRESQL_USER", "postgres"),
+        pg_password=os.getenv("POSTGRESQL_PASSWORD", ""),
+        pg_db=os.getenv("POSTGRESQL_DB", "atoms_demo"),
+        redis_host=os.getenv("REDIS_HOST", "127.0.0.1"),
+        redis_port=int(os.getenv("REDIS_PORT", "6379")),
+        redis_db=int(os.getenv("REDIS_DB", "0")),
+        redis_prefix=os.getenv("REDIS_PREFIX", "atoms:"),
     )
