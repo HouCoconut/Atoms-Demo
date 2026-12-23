@@ -345,6 +345,7 @@ function toAssistantItem(m) {
     reason: meta.reason || '',
     sources: Array.isArray(meta.sources) ? meta.sources.filter((s) => s && s.url) : [],
     queries: Array.isArray(meta.queries) ? meta.queries : [],
+    showSources: false, // 参考来源默认折叠
   }
 }
 

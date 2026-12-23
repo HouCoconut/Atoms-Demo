@@ -123,18 +123,31 @@ watch(
             >{{ intentLabel(item.intent) }}</span>
             <div class="a-text" v-html="renderRich(item.text)"></div>
             <div v-if="item.sources && item.sources.length" class="a-sources">
-              <a
-                v-for="s in item.sources"
-                :key="s.url"
-                class="a-src"
-                :href="s.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                :title="s.snippet || s.title"
+              <button
+                class="a-src-toggle"
+                type="button"
+                :aria-expanded="!!item.showSources"
+                :title="item.showSources ? '收起参考来源' : '展开参考来源'"
+                @click="item.showSources = !item.showSources"
               >
-                <span class="a-src-site">{{ s.site_name || hostOf(s.url) }}</span>
-                <span class="a-src-title">{{ s.title }}</span>
-              </a>
+                <svg class="a-src-chev" :class="{ open: item.showSources }" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>
+                <span>参考来源</span>
+                <span class="a-src-count">{{ item.sources.length }}</span>
+              </button>
+              <div v-if="item.showSources" class="a-src-list">
+                <a
+                  v-for="s in item.sources"
+                  :key="s.url"
+                  class="a-src"
+                  :href="s.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="s.snippet || s.title"
+                >
+                  <span class="a-src-site">{{ s.site_name || hostOf(s.url) }}</span>
+                  <span class="a-src-title">{{ s.title }}</span>
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -217,7 +230,20 @@ watch(
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
   padding: 1px 4px; border-radius: 4px; background: #1a1e2b; color: #c9c1ff;
 }
-.a-sources { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--line); }
+.a-sources { margin-top: 8px; padding-top: 5px; border-top: 1px dashed var(--line); }
+.a-src-toggle {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 3px; margin-left: -4px;
+  border: none; border-radius: 6px; background: transparent; color: var(--sub); font-size: 11.5px; line-height: 1.5;
+  transition: 0.14s;
+}
+.a-src-toggle:hover { background: #1a1e2b; color: var(--text); }
+.a-src-chev { width: 10px; height: 10px; flex: none; transition: transform 0.16s ease; }
+.a-src-chev.open { transform: rotate(90deg); }
+.a-src-count {
+  min-width: 16px; padding: 0 4px; border-radius: 999px; background: #1a1e2b; color: #9d8cff;
+  font-size: 10px; line-height: 15px; text-align: center;
+}
+.a-src-list { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; animation: fadeUp 0.18s ease both; }
 .a-src {
   display: flex; align-items: center; gap: 7px; padding: 3px 6px; margin: 0 -4px; border-radius: 6px;
   text-decoration: none; font-size: 11.5px; color: var(--sub); transition: 0.14s; min-width: 0;
