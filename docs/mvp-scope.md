@@ -1,83 +1,151 @@
-# MVP 功能清单（Atoms-Demo）
+# V1 范围定义（ROOT 笔试 · 6–8 小时版）
 
-> 角色范围（已定）：**Mike（规划/协调）+ Emma（需求 Spec，可选搜索）+ Alex（工程）+ Verifier（确定性校验步骤，非角色）**。
-> 部署形态：Vue3 静态前端部署公网服务器；FastAPI 后端 + SQLite + 现有本地沙箱运行在本地，经隧道由服务器 Nginx 同源反代 `/api`、`/preview`。
-> 目标：面试可演示的完整纵向切片——一句话生成 → 多角色协作 → 预览 → 多轮修改 → 自修复 → 版本回滚。
+> 目标：8 小时内交付「可测试在线链接 + 公开 GitHub 仓库 + 说明文档」的 Atoms-Demo。
+> 核心闭环：一句话 → Mike 规划 → 人工批准 → Alex 生成 → 预览 → 多轮修改 → 校验 / 自修复 → 版本回滚 / 导出。
+> 延展能力（选定的唯一亮点）：**可见的自动修复回路**——预览运行时错误回传 → Alex 自动修复 → 新版本 → 重新校验。
 
 ---
 
-## 一、P0 必做（构成 Demo 闭环，缺一不可）
+## 一、Agent 决策：2 个真 Agent + 1 个系统步骤
 
-| ID | 功能 | 说明 | 验收标准 | 预估 |
+| 角色 | 形态 | 职责 | 工具 | 关键产出 |
 |---|---|---|---|---|
-| F01 | 工作台框架 | 单页三栏：左对话 / 右上预览 / 右代码（可切换 tab）；项目顶栏（名称、版本号、导出） | 1440 与 1280 宽度下布局不破；移动端至少可看对话与预览 | 4h |
-| F02 | 项目与预设 | 新建项目、项目列表、删除；3 条预设 prompt 一键填入（落地页 / 待办应用 / 数据看板） | 刷新后项目仍在；预设点选即可发送 | 2h |
-| F03 | 流式对话 + Working Process | SSE 推送 token 与事件；左侧时间线实时显示各步骤（Mike 规划中 / Emma 写需求 / Alex 生成中 / 校验中）及状态；首 token < 3s | 断线后刷新可看到该 run 的完整历史与最终状态 | 6h |
-| F04 | Mike 规划 + Plan 卡片 | Mike 输出结构化计划（步骤、负责角色、验收标准）→ 渲染 Plan 卡片；用户 Approve 后才继续 | Approve 前后状态可区分；点 Decline 可重新规划（1 次） | 4h |
-| F05 | Emma 产出 Spec 卡片 | 输出结构化 Spec：页面区块、功能点、文案要点；以卡片/面板呈现并传给 Alex 作为上下文 | Spec 出现在对话流且被 Alex 实际使用（改 Spec 重跑结果不同） | 3h |
-| F06 | Alex 生成代码 | 工具：`write_file / read_file / list_files / run_command`；按模板生成自包含页面（静态 HTML/JS 或 Vite 构建均可，以预览稳定为先） | 给定任一预设 prompt 能产出可交互页面，无外部请求失败 | 8h |
-| F07 | 预览服务 | `/preview/{project_id}/{version}/...` 由后端提供静态产物；iframe 内嵌；刷新按钮 + 新窗口打开 | 版本切换后 iframe 1s 内更新；经公网域名可访问，不出现 localhost 地址 | 3h |
-| F08 | Verifier 校验与修复循环 | 运行构建/静态检查；从预览页捕获 `window.onerror`、console error、未处理 Promise 回传后端；有错则带上错误日志回到 Alex 修复，最多 2 轮；全部失败则标记失败并展示原因 | 人为注入一个错误，系统能自动修好并生成新版本；日志在 Working Process 可见 | 6h |
-| F09 | 多轮修改（核心体验） | 同一会话继续发指令：携带当前版本代码 + 最近对话 + Spec，要求增量修改而非重写；每次修改产生新版本 | “把按钮改成红色并加月付卡片”类指令一次成功且其他区块不丢 | 5h |
-| F10 | 版本历史 / 回滚 / 导出 | 版本列表（v1、v2…，标注触发指令与时间）、回滚到任意版本、导出单文件/zip | 回滚后预览立即变；导出 zip 解压可本地直接打开运行 | 3h |
-| F11 | 运行控制与失败态 | 停止生成（取消 run）；模型/工具失败时的错误提示与“重试”；超时保护（单 run 上限 5 分钟） | 点停止后 2s 内状态变为已取消，不产生脏版本 | 2h |
-| F12 | 联调与部署 | 服务器 Nginx 静态前端 + 反代 `/api`、`/preview`；隧道常驻；SSE 关缓冲 + 心跳；公网 4G 手机实测全流程 | 手机关 Wi-Fi 用蜂窝网络跑通「生成 → 预览 → 修改」 | 4h |
-| F13 | 演示资产 | README（架构图 + 取舍 + 演进路线）、3 分钟录屏、演示讲稿（4 个瞬间 + 3 个追问应答） | 录屏可独立播放并覆盖全部 4 个瞬间 | 2h |
+| **Mike** | 真 Agent（单次规划调用，无工具） | 理解意图（新建/修改）、拆解计划、产出结构化 Spec（页面区块 / 功能点 / 设计风格 / 验收标准） | 无 | `Plan+Spec` JSON → 渲染为卡片 |
+| **Alex** | 真 Agent（带工具循环） | 写代码、改代码、修复错误；新建时从模板结构出发，修改时读现有文件做增量改动 | `write_file` / `read_file` / `list_files` | 版本文件（`index.html` 等）→ Version 卡片 |
+| **Verifier** | 系统步骤（非角色、非 LLM） | 静态检查 + 预览运行时错误采集；不通过则触发 Alex 修复（≤1 轮） | 无 | 校验结果事件（通过 / 错误列表） |
 
-**P0 合计约 52 小时**（按 3–5 天节奏，含联调 buffer 需再留 20%）。
+明确不做（写进 README "Out of Scope"）：
+- ❌ Emma 独立角色（需求能力并入 Mike 的 Plan+Spec，不再单设头像）
+- ❌ Bob（架构/选型）、Iris（深度研究）、Sarah（SEO）、Adrian（广告）、David（数据分析）
+- ❌ 可视化拖拽编辑器、Race/Goal 模式、连接器 OAuth、计费/账号/多租户、模板社区、发布自定义域名
+- ⏸ web_search：不进 V1（时间富余且 key 就绪时作为可选加分，只挂给 Mike）
+
+### Agent 预算与模型
+
+| 项 | 约束 |
+|---|---|
+| Mike 调用 | 1 次/run，输出严格 JSON（解析失败重试 1 次）；`temperature=0.2` |
+| Alex 调用 | 工具循环 ≤5 步；新建时 1 次写文件（单文件自包含 HTML/CSS/JS）；修改时按需 `read_file` + `write_file` |
+| 修复调用 | ≤1 轮（可配置 2），携带：当前文件 + 错误日志 + 原指令 |
+| 模型路由 | 环境变量可配；默认 `deepseek-flash`（速度优先），若 JSON 不稳/质量差则 Mike 切 `deepseek-v4-pro` |
+| 计量 | 每次 LLM 调用记录 tokens in/out、耗时 → run 维度汇总展示 |
+
+### 结构化契约（核心 JSON）
+
+Mike 输出：
+```json
+{
+  "intent": "create | modify",
+  "title": "页面/应用标题",
+  "plan": [{ "title": "步骤名", "owner": "alex", "detail": "要做什么" }],
+  "spec": {
+    "summary": "一句话产品说明",
+    "sections": [{ "name": "Hero", "goal": "目的", "blocks": ["headline", "cta"] }],
+    "features": ["可交互功能点"],
+    "style": { "vibe": "modern-minimal", "palette": "深色+荧光绿", "font": "sans" },
+    "acceptance": ["可验证的验收点"]
+  }
+}
+```
+
+Alex 工具：
+```json
+write_file(path: string, content: string)  // 唯一副作用工具
+read_file(path: string)                    // 修改/修复前读取
+list_files()                               // 查看当前版本文件
+```
 
 ---
 
-## 二、P1 加分项（P0 全绿后按此顺序挑做）
+## 二、V1 功能清单（按演示链路排序）
 
-| 顺序 | 功能 | 价值 | 预估 |
+| 编号 | 功能 | 说明 | 优先级 |
 |---|---|---|---|
-| 1 | 评测页：8–10 条固定 prompt 一键批跑，展示成功率 / 平均耗时 / token 成本，并与上次结果对比 | 最高信号：证明你在意质量与回归，不是抽卡 | 5h |
-| 2 | 给 Emma 挂 `web_search`（Tavily/Bocha 等外部搜索）+ 结果带来源链接 | 让 Emma 独立成景，演示“搜竞品 → 出 Spec” | 3h |
-| 3 | 代码查看：文件树 + Monaco 高亮（只读），Alex 写文件时文件树实时出现 | 增强“真的在写工程”的可信度 | 3h |
-| 4 | 命令执行日志面板（build/校验输出折叠展示） | 让自修复过程可被看见 | 2h |
-| 5 | 三个模板可选（落地页 / SaaS 仪表盘 / 待办应用） | 提升首次生成成功率与观感 | 3h |
-| 6 | 历史版本 diff 高亮 | 讲清“增量修改而非重写” | 3h |
-| 7 | 预览设备尺寸切换（桌面/手机） | 演示视觉加分项 | 1h |
-| 8 | 简单访问口令（保护公网 demo 站点） | 防无关访问与额度消耗 | 1h |
+| V01 | 单页工作台 | 首页即工作台：左对话 420px / 中预览 / 右代码（或 tab 切换）；顶栏项目名 + 新建 | P0 |
+| V02 | 预设 prompt | 首屏 3 张示例卡：极简待办应用 / SaaS 落地页 / 个人作品集，点选填入 | P0 |
+| V03 | 对话 + SSE 事件流 | 发消息创建 run，SSE 实时推送；刷新/重连按 `Last-Event-ID` 补齐 | P0 |
+| V04 | Working Process 时间线 | 每一步展示：角色（Mike/Alex/Verifier）、标题、状态（进行中/完成/失败）、耗时；工具调用与校验错误可折叠查看 | P0 |
+| V05 | Plan + Spec 卡片 + Approve | Mike 产出后渲染计划与 Spec 卡片；点 **Approve** 才进入生成；点 Decline 则重新规划（1 次） | P0 |
+| V06 | 新建生成 | Approve 后 Alex 写文件，产出 v1，自动切到预览 | P0 |
+| V07 | 预览服务 | `/preview/{project}/{version}/index.html` 静态托管 + iframe 内嵌；工具栏：刷新、新窗口打开 | P0 |
+| V08 | 多轮修改 | 继续发消息 → Mike 产出修改计划（自动继续，不再拦 Approve）→ Alex 读旧文件增量修改 → 新版本 | P0 |
+| V09 | Verifier + 自动修复回路（延展能力） | 预览页注入错误捕获，`onerror`/`unhandledrejection` 回传；若有错：时间线出现「校验失败(错误列表) → Alex 修复中 → 新版本 → 校验通过」；最多 1 轮，仍失败则如实标记 | P0 |
+| V10 | 版本历史 + 回滚 | 版本下拉（v1/v2… + 摘要 + 时间）；点击切换预览与当前版本（后续修改基于所选版本） | P0 |
+| V11 | 导出 | 下载当前版本 zip（或单文件 index.html） | P0 |
+| V12 | 运行控制 | 停止生成（取消 run）、失败提示 + 重试、单 run 超时 120s | P0 |
+| V13 | 代码查看 | 文件树 + 只读高亮代码，随版本切换 | P1（有余力） |
+| V14 | 评测脚本（第二延展，加分） | `scripts/eval.py`：5 条固定 prompt 跑通后端，输出成功率 / 平均耗时 / 平均 tokens → `docs/eval-report.md` | P1（有余力） |
+| V15 | 体验细节 | 空态、骨架屏/加载态、错误 toast、移动端 tab 切换、禁用重复发送 | P0 |
+
+不做：账号/登录（入口直接进工作台）、多租户、计费、Queue 排队、深度研究、SEO/广告/数据分析 Agent、连接器、模板社区、自定义域名发布、GitHub 同步。
 
 ---
 
-## 三、明确不做（写进 README 的 Out of Scope，答辩时主动讲）
+## 三、一次 run 的状态机与事件
 
-- 账号体系 / 多租户 / 组织权限（单演示账号 + 可选口令）
-- 积分与支付计费（仅记录 token 与耗时用于展示）
-- 可视化拖拽编辑器（DOM ↔ JSX 双向同步）
-- 指令队列 Queue 与断点续跑（停止/重试已有，不做排队）
-- Race Mode、Goal 模式、深度研究独立工作流
-- Iris / Bob / Sarah / Adrian / David 角色（Bob 能力并入 Mike 的规划摘要；SEO 仅保留“生成时自带 title/meta”的规则）
-- 连接器 OAuth 生态（GitHub / Supabase / Stripe / GA4 / GSC / Google Ads）
-- 模板社区、Remix、自定义域名发布、GitHub 同步
-- 自研沙箱（复用现有本地沙箱，抽象成 `SandboxProvider` 接口留演进口）
+```
+queued → planning(Mike) → waiting_approval ──Approve──▶ running(Alex)
+                                 ▲                          │
+                                 └──Decline(重规划1次)       ▼
+                                                     verifying(Verifier)
+                                                       │ 通过    │ 有错
+                                                       ▼         ▼
+                                                   succeeded ◀── fixing(Alex, ≤1轮) → verifying(二次)
+失败分支：failed（模型/解析/超时）、cancelled（用户停止）
+```
+
+事件类型（`events` 表 append-only，SSE 按 `seq` 推送）：
+`run.started` / `step.started` / `step.finished` / `message.delta`(可选流式) / `card.plan` / `card.version` / `verify.result` / `run.finished`
+
+关键交互事件接口：
+- `POST /api/projects/{id}/messages` → 建 user message + run(queue) → 返回 `run_id`
+- `GET  /api/projects/{id}/stream` → SSE（`id: seq`，支持 `Last-Event-ID` 重放）
+- `POST /api/runs/{id}/approve` / `decline` / `cancel` / `retry`
+- `POST /api/runs/{id}/runtime-errors` ← 预览 iframe 回传（`?capture=1&run_id=` 注入捕获脚本）
+- `GET  /preview/{project_id}/{version_id}/...` → 静态产物
+- `POST /api/projects/{id}/rollback` {version_id}
+- `GET  /api/versions/{vid}/download` → zip
 
 ---
 
 ## 四、最小数据模型（SQLite）
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `projects` | id, name, created_at, active_version | 项目 |
-| `messages` | id, project_id, role(user/mike/emma/alex/system), content, created_at | 对话与卡片内容（卡片 JSON 存 meta） |
-| `runs` | id, project_id, status(queued/planning/waiting_approval/running/verifying/fixing/succeeded/failed/cancelled), trigger_message_id, plan_json, error, tokens_in/out, cost, started_at, ended_at | 一次执行与预算/成本 |
-| `steps` | id, run_id, seq, agent, title, status, detail_json, started_at, ended_at | Working Process 时间线 |
-| `events` | id, run_id, seq, type, payload_json | 事件流（SSE 重放与审计） |
-| `versions` | id, project_id, number, files_dir, summary, parent_version_id, created_at | 版本快照与回滚 |
-| `evals`（P1） | id, suite, prompt, project_id, version_id, status, duration_ms, tokens, score, created_at | 评测批跑结果 |
+| 表 | 字段 |
+|---|---|
+| `projects` | id, name, active_version_id, created_at |
+| `messages` | id, project_id, role(user/assistant/card), content, meta_json, created_at |
+| `runs` | id, project_id, status, intent, trigger_message_id, model, tokens_in, tokens_out, duration_ms, error, created_at |
+| `steps` | id, run_id, seq, agent(mike/alex/verifier), title, status, detail_json, started_at, ended_at |
+| `events` | id, run_id, seq, type, payload_json, created_at |
+| `versions` | id, project_id, number, files_json, summary, parent_version_id, created_at |
 
-> 关键约束：`runs` 上同项目仅允许一个活跃 run（唯一部分索引）；`events` 以 `(run_id, seq)` 唯一；版本目录只增不改。
+约束：同项目仅一个活跃 run；`(run_id, seq)` 唯一；版本只增不改；预览直接读 `files_json` 落盘目录。
 
 ---
 
-## 五、Demo 验收（Definition of Done）
+## 五、AI 辅助下的时间预算（6–8 小时，含增量）
 
-在**公网地址、手机蜂窝网络**下，连续完成以下三遍，成功率 ≥ 2/3 视为通过：
+| 时段 | 目标 |
+|---|---|
+| 0:00–0:30 | 范围冻结、仓库/骨架、**先把可访问地址部署上线** |
+| 0:30–1:30 | 后端基座：SQLite、projects/messages、events 表、SSE 推送与重放 |
+| 1:30–3:00 | Mike/Alex 调用与工具循环、预览静态路由、版本落盘 |
+| 3:00–4:00 | 前端三栏、对话流、Working Process、Plan/Spec 与 Version 卡片 |
+| 4:00–5:00 | Approve/Decline、多轮修改、版本回滚、zip 导出、停止/重试 |
+| 5:00–6:00 | **自修复回路**：iframe 错误捕获 → 回传 → 修复 → 新版本 → 校验通过 |
+| 6:00–7:00 | 预设 prompt、空态/加载/错误态、移动端适配、4G 真机全链路实测 |
+| 7:00–8:00 | 评测脚本（可选）、README、录屏、提交文档副本、链接检查 |
 
-1. 选「落地页」预设 → 约 60–90s 内出现 Plan → Approve → 出现可交互预览与 Spec 卡片；
-2. 追问“把主按钮改成红色，并加一个三栏价格卡片” → 约 40–60s 内出现 v2，原内容不丢失；
-3. 版本面板回滚到 v1 再切回 v2，预览正确；导出 zip 可离线打开；
-4. 演示「错误自修复」：注入一段坏代码或错误回调，Working Process 出现校验失败 → 修复 → v3 成功。
+冻结策略：6:00 前达到「可提交状态」并打 tag；之后增量只做加法，出问题立即回滚。
+
+---
+
+## 六、验收（向评审证明"不是 PoC"）
+
+在公网地址、手机蜂窝网络下连续完成：
+
+1. 点「极简待办应用」预设 → Mike 规划卡片出现 → Approve → 60–90s 内出可交互预览（v1）；
+2. 追问「改成深色主题并把输入框固定在底部」→ 40–60s 内出 v2，原有功能不丢；
+3. 注入一段会抛错的代码（或触发校验错误）→ 时间线出现「校验失败 → 修复中 → 校验通过」并生成 v3；
+4. 版本切回 v1 → 预览正确；切回 v3 → 再导出 zip 可离线打开运行；
+5. 刷新页面 → 历史对话、卡片、版本列表完整恢复。
