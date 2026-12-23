@@ -15,32 +15,35 @@ onMounted(() => {
 <template>
   <div class="app">
     <TopBar />
-    <WelcomeView v-if="state.view === 'welcome'" />
-    <template v-else>
-      <nav class="mobile-bar">
-        <button :class="{ on: state.mobileTab === 'chat' }" @click="state.mobileTab = 'chat'">对话</button>
-        <button :class="{ on: state.mobileTab === 'preview' }" @click="state.mobileTab = 'preview'">
-          预览
-          <i v-if="state.versions.length">{{ state.versions.length }}</i>
-        </button>
-      </nav>
-      <div class="workspace">
-        <div class="pane pane-chat" :class="{ hidden: state.mobileTab !== 'chat' }">
-          <ChatPanel />
+    <div class="main">
+      <WelcomeView v-if="state.view === 'welcome'" />
+      <template v-else>
+        <nav class="mobile-bar">
+          <button :class="{ on: state.mobileTab === 'chat' }" @click="state.mobileTab = 'chat'">对话</button>
+          <button :class="{ on: state.mobileTab === 'preview' }" @click="state.mobileTab = 'preview'">
+            预览
+            <i v-if="state.versions.length">{{ state.versions.length }}</i>
+          </button>
+        </nav>
+        <div class="workspace">
+          <div class="pane pane-chat" :class="{ hidden: state.mobileTab !== 'chat' }">
+            <ChatPanel />
+          </div>
+          <div class="pane pane-preview" :class="{ hidden: state.mobileTab !== 'preview' }">
+            <PreviewPanel />
+          </div>
+          <div class="pane pane-side">
+            <SidePanel />
+          </div>
         </div>
-        <div class="pane pane-preview" :class="{ hidden: state.mobileTab !== 'preview' }">
-          <PreviewPanel />
-        </div>
-        <div class="pane pane-side">
-          <SidePanel />
-        </div>
-      </div>
-    </template>
+      </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.app { height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.app { height: 100%; display: flex; flex-direction: row; min-height: 0; background: var(--bg); }
+.main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .workspace {
   flex: 1; min-height: 0;
   display: grid; grid-template-columns: 404px minmax(0, 1fr) 336px;
