@@ -15,7 +15,7 @@ frontend/                   Vue 3 + Vite 工作台（真实 /api + SSE 驱动）
 backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/main.py               lifespan 初始化 PG（建表）+ Redis；CORS；/health
   app/api.py                /api 路由 + /preview 静态产物路由（注入运行时错误上报脚本）
-  app/agents/               mike.py（规划）、alex.py（工程）、router.py（意图路由）、responder.py（对话/澄清/联网搜索）、prompts.py
+  app/agents/               mike.py（规划）、alex.py（工程）、router.py（意图路由）、responder.py（对话/澄清/联网搜索）、suggester.py（版本完成后的下一步修改建议）、prompts.py
   app/services/runs.py      run 编排 / 状态机 / 事件 / 版本
   app/services/turns.py     消息轮次：位置解析 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
   app/services/geo.py       地理位置：经纬度反向地理编码（BigDataCloud）+ IP 城市估算（pconline → ipwho.is → ipinfo.io）
@@ -85,6 +85,9 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - 标题行有 **暂停 / 继续** 与 **清空**；空闲时按 **P** 键可切换暂停（在输入框里打字不会误触发；暂停时按钮文字变为「继续」、面板描边变琥珀色）；暂停时即使当前轮次结束也不会自动发下一条
   - 当前轮次结束（回复到达 / run 进入终态 / 停止）且队列未暂停、没有待确认的位置卡片时，**自动按顺序发出队首**，一条一条串行处理；发送失败会把消息放回队首并暂停，顶部错误条提示
   - 队列只存在于前端内存（不落库），切换 / 新建会话时清空；后端仍保持「同一项目串行轮次」（忙碌时并发提交依旧 409），队列只是把用户输入先攒下来
+- **下一步修改建议（「试试」条，模型生成，不再是前端硬编码）**：每当一个版本产出并成功收尾（首次生成 / 修改 / 自动修复成功，`_mark_succeeded` 之后），后端在后台异步调 `deepseek-flash`（`app/agents/suggester.py`）生成**一句 ≤30 字的下一步修改建议**：输入是项目名、本版 `summary`、当前版本 HTML 的精简摘要（`<title>`、h1–h3、按钮文案、输入框 placeholder、前 10 个 CSS 变量、可见文字前 600 字）、最近 6 条对话与核心需求；输出要求动词开头、只提一个点、不要建议页面已有的东西；结果清洗（去编号/引号/前缀/句末标点，超 30 字截断）后写入 `versions.suggestion`，并推 SSE `card.suggestion {version_id, suggestion}`（同时写 events 表可重放）
+  - 前端「试试」条显示**当前版本**（`activeVersion`）的 `suggestion`：新版本到达时先空、约 3 秒后由 SSE 填充为建议文案，点一下即把这句话发出去走真实修改流程；回滚到旧版本时显示旧版本自己的建议
+  - 旧版本（该功能上线前生成的）没有建议 → 不显示「试试」条；模型超时（默认 `SUGGEST_TIMEOUT_S=25`）或调用失败 → 静默跳过，不影响版本产出与 `succeeded` 状态
 - **「演示自修复」按钮**：向当前版本上报一条模拟运行时错误，走与真实报错完全相同的修复链路（不是前端假动画）
 
 ## 前端如何消费后端
@@ -100,6 +103,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | `step.started` / `step.finished` | Working Process 步骤（含耗时、可展开明细） |
 | `card.plan` | Plan + Spec 卡片与 Approve / Decline |
 | `card.version` | 版本卡片、预览切换、代码面板、版本列表 |
+| `card.suggestion` | 版本完成后模型生成的下一步修改建议 → 挂到对应版本，更新「试试」条 |
 | `verify.result` | 错误日志框（修复期间展示）与步骤明细 |
 
 - 发送：`POST /api/projects` → `POST /api/projects/{id}/messages`（后端先路由：build 才创建 run，其余意图直接回一条 assistant 消息）；审批/停止：`POST /api/runs/{id}/approve|decline|cancel`
@@ -112,7 +116,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Redis 只做实时分发**：事件先 `INSERT INTO events` 拿到自增 `id`，再 `PUBLISH atoms:events:{project_id}`；SSE 连接「先订阅 → 回放 PG 中 `id > Last-Event-ID` 的历史 → 再消费实时事件并按 id 去重」，断线重连不丢事件，多实例任一节点都能推送
 - **Run 状态机**：`queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded`；旁路终态 `declined / failed / cancelled`；修复轮数记录在 `runs.repair_rounds`（上限 `REPAIR_MAX_ROUNDS=1`）
 - **版本不可变**：`versions(id, project_id, number, label, summary, files JSONB, run_id, parent_version_id)`；回滚只改 `projects.active_version_id`
-- **事件类型**：`message.created`、`card.location`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
+- **事件类型**：`message.created`、`card.location`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`card.suggestion`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
 - **消息轮次（turns）**：`POST /messages` 先落库 user 消息并占轮次锁（`atoms:turn:project:{id}`，与生成锁 `atoms:lock:project:{id}` 分离），返回 `{turn_id, message_id, status:"routing"}`；后台 `execute_turn` 调 Router：
   - `build` → 以同一 `message_id` 创建 run（`runs.trigger_message_id`），后续完全复用 Mike → 审批 → Alex 流程
   - `chat / search / clarify` → 不建 run、不占生成锁，回复写入 `messages(role='assistant', meta={intent, reason, queries, sources, reply_meta, route_meta, tokens})` 并推 `message.created`
@@ -149,7 +153,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Mike（Team Leader）**：`deepseek-flash`、`reasoning_effort=low`、`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 重试 1 次
 - **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`、`max_tokens=8192`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明
 - **Verifier（确定性步骤，非 LLM）**：静态检查见 `services/verifier.py`；运行时错误由预览页上报
-- 模型、超时、修复轮数、搜索来源数均可在 `backend/.env` 调整（见 `.env.example` 的 `ROUTER_* / REPLY_* / SEARCH_*`）
+- 模型、超时、修复轮数、搜索来源数、建议生成超时均可在 `backend/.env` 调整（见 `.env.example` 的 `ROUTER_* / REPLY_* / SEARCH_* / SUGGEST_TIMEOUT_S`）
 
 ## 已知边界与后续优先级
 
@@ -157,5 +161,6 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - 运行时校验依赖预览页上报（用户打开预览才触发），无头浏览器端到端校验（Playwright）列为 P1
 - chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
 - 地理位置：浏览器定位只在用户点击卡片里的「浏览器精确定位」时才调用，且需要安全上下文（HTTPS 或 localhost）并授权；被拒绝/不可用时卡片内提示改用「使用当前城市」或手动输入。「使用当前城市」由服务端按 IP 估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市按用户给的城市名直接使用，不做行政区划校验
+- 下一步修改建议：异步生成（不阻塞版本完成），用 `deepseek-flash` 且有 `reasoning_effort=low` + 较大 `max_tokens`（模型偶尔会先输出一段思考，预算过小会被思考吃满导致正文为空）；只对「该功能上线后」新产出的版本生成，旧版本无建议；建议的话语权完全在模型，可能与页面已有能力轻微重复
 - 尚未做登录与多租户隔离；高并发演进（执行面独立 Worker、Redis Streams、对象存储、沙箱池）见 `docs/architecture-design.md` 与 `docs/mvp-scope.md`
 - 消息队列仅在前端串行接力：不持久化（刷新页面 / 切换会话后清空），也不能像 Atoms 那样并发插话或「立即发送」抢占正在跑的任务（后端一个项目同一时刻只允许一个轮次 / 一个活跃 run，需要抢占得先「停止」当前生成）

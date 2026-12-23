@@ -714,6 +714,12 @@ function applyEvent(ev) {
       if (isFreshEvent(ev)) refreshHistorySoon()
       onVersion(ev.run_id, p.version)
       break
+    case 'card.suggestion': {
+      // 版本完成后模型生成的一句修改建议 → 挂到对应版本上，「试试」按钮直接用它
+      const v = state.versions.find((x) => x.id === p.version_id)
+      if (v && p.suggestion) v.suggestion = p.suggestion
+      break
+    }
     case 'verify.result':
       onVerify(ev.run_id, p)
       break
@@ -754,6 +760,7 @@ function onVersion(runId, v) {
       number: v.number,
       label: v.label,
       summary: v.summary || '',
+      suggestion: v.suggestion || '', // 版本完成后模型生成的下一步修改建议（≤30 字）
       html: v.html || '',
       createdAt: v.created_at,
       parentId: v.parent_version_id,
@@ -869,6 +876,7 @@ async function loadProject(pid) {
       number: v.number,
       label: v.label,
       summary: v.summary || '',
+      suggestion: v.suggestion || '',
       html: v.html || '',
       createdAt: v.created_at,
       parentId: v.parent_version_id,

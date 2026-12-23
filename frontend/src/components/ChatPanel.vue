@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { state, busy, sendMessage, stopRun, enqueueMessage, removeQueueItem, clearQueue, reorderQueue, toggleQueuePause, sendQueueItemNow, editQueueItem } from '../store'
+import { state, busy, activeVersion, sendMessage, stopRun, enqueueMessage, removeQueueItem, clearQueue, reorderQueue, toggleQueuePause, sendQueueItemNow, editQueueItem } from '../store'
 import RunCard from './RunCard.vue'
 import LocationCard from './LocationCard.vue'
 
@@ -58,13 +58,12 @@ const thinkingLabel = computed(() => THINK_LABEL[state.thinkStage] || '正在处
 
 // 位置只在后台记录（store.geo / localStorage），不在界面上展示
 
+// 「试试」：后端在版本完成后用模型生成的下一步修改建议（≤30 字，按当前版本存取）；没有建议就不显示
 const suggestion = computed(() => {
   if (!state.project || busy.value) return ''
-  const name = state.project.name || ''
-  if (!state.versions.length) return ''
-  if (name.includes('待办')) return '改成深色主题，并把输入框固定到底部'
-  if (name.includes('作品集')) return '把整体配色换成暖色，并加上工作经历时间线'
-  return '把主按钮改成更醒目的颜色，并在定价下方加一行客户评价'
+  const v = activeVersion.value
+  if (!v || !state.versions.length) return ''
+  return v.suggestion || ''
 })
 
 const runningLabel = computed(() => {

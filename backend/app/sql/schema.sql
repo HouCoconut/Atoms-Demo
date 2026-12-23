@@ -78,4 +78,5 @@ CREATE TABLE IF NOT EXISTS versions (
   UNIQUE (project_id, number)
 );
 ALTER TABLE versions ADD COLUMN IF NOT EXISTS run_id UUID;
+ALTER TABLE versions ADD COLUMN IF NOT EXISTS suggestion TEXT NOT NULL DEFAULT '';  -- 模型生成的下一步修改建议（≤30 字）
 CREATE INDEX IF NOT EXISTS idx_versions_run ON versions(run_id);

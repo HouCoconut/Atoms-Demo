@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import uuid
 from typing import Any
@@ -14,6 +16,7 @@ import asyncpg
 
 from ..agents.alex import run_alex
 from ..agents.mike import MikeError, run_mike
+from ..agents.suggester import suggest_next_step
 from ..cache import acquire_run_lock, acquire_turn_lock, publish_event, release_run_lock, release_turn_lock
 from ..config import get_settings
 from ..db import pool, row_to_dict
@@ -77,6 +80,7 @@ def version_payload(row: dict[str, Any]) -> dict:
         "number": row["number"],
         "label": row.get("label") or f"v{row['number']}",
         "summary": row.get("summary") or "",
+        "suggestion": row.get("suggestion") or "",
         "html": html,
         "size": len(html.encode("utf-8")),
         "file_names": sorted(files.keys()) if isinstance(files, dict) else [],
@@ -466,7 +470,68 @@ async def _mark_succeeded(run_id: uuid.UUID, project_id: uuid.UUID) -> bool:
         {"status": "succeeded", "tokens": row["tokens_in"] + row["tokens_out"], "elapsed_ms": row["duration_ms"]},
     )
     await release_run_lock(str(project_id), str(run_id))
+    _schedule_suggestion(project_id)
     return True
+
+
+# ---------------- 下一步修改建议（版本完成后由 deepseek-flash 异步生成一句 ≤30 字） ----------------
+
+_suggest_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_suggestion(project_id: uuid.UUID) -> None:
+    """不阻塞主流程：后台生成建议，失败静默（建议只是锦上添花）。"""
+    try:
+        task = asyncio.create_task(_generate_suggestion(project_id))
+    except RuntimeError:  # 没有运行中的事件循环
+        return
+    _suggest_tasks.add(task)
+    task.add_done_callback(_suggest_tasks.discard)
+
+
+async def _generate_suggestion(project_id: uuid.UUID) -> None:
+    """取项目当前版本 → 调模型出一句建议 → 写回 versions.suggestion → 推 card.suggestion 事件。"""
+    try:
+        async with pool().acquire() as conn:
+            proj = await conn.fetchrow("SELECT name, active_version_id FROM projects WHERE id = $1", project_id)
+            if proj is None or not proj["active_version_id"]:
+                return
+            ver = await conn.fetchrow("SELECT * FROM versions WHERE id = $1", proj["active_version_id"])
+            if ver is None or (ver["suggestion"] or "").strip():
+                return  # 已生成过就不再重复调模型
+            rows = await conn.fetch(
+                "SELECT role, content FROM messages WHERE project_id = $1 AND role IN ('user', 'assistant') "
+                "ORDER BY created_at DESC LIMIT 6",
+                project_id,
+            )
+        files = ver["files"]
+        if isinstance(files, str):
+            try:
+                files = json.loads(files)
+            except ValueError:
+                files = {}
+        html = files.get("index.html", "") if isinstance(files, dict) else ""
+        history = [f"{r['role']}: {r['content']}" for r in reversed(rows)]
+        goal = next((r["content"] for r in rows if r["role"] == "user"), "")
+        text = await suggest_next_step(
+            project_name=proj["name"],
+            summary=ver["summary"],
+            html=html,
+            history=history,
+            goal=goal,
+        )
+        if not text:
+            return
+        async with pool().acquire() as conn:
+            updated = await conn.fetchrow(
+                "UPDATE versions SET suggestion = $2 WHERE id = $1 AND COALESCE(suggestion, '') = '' RETURNING id",
+                ver["id"], text,
+            )
+        if updated is None:
+            return
+        await emit_event(project_id, ver["run_id"], "card.suggestion", {"version_id": str(ver["id"]), "suggestion": text})
+    except Exception as exc:  # noqa: BLE001 —— 建议生成失败不影响任何主流程
+        log.warning("generate suggestion failed: %s", exc)
 
 
 async def _mark_failed(run_id: uuid.UUID, project_id: uuid.UUID, error: str) -> bool:

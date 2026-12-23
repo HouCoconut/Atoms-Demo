@@ -32,6 +32,7 @@ class Settings:
     search_timeout_s: float = 60.0
     search_model: str = "deepseek-flash"
     search_max_sources: int = 6
+    suggest_timeout_s: float = 25.0
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     # PostgreSQL
     pg_host: str = "127.0.0.1"
@@ -66,6 +67,7 @@ def get_settings() -> Settings:
         search_timeout_s=float(os.getenv("SEARCH_TIMEOUT_S", "60")),
         search_model=os.getenv("SEARCH_MODEL", "deepseek-flash"),
         search_max_sources=int(os.getenv("SEARCH_MAX_SOURCES", "6")),
+        suggest_timeout_s=float(os.getenv("SUGGEST_TIMEOUT_S", "25")),
         allowed_origins=tuple(o.strip() for o in origins.split(",") if o.strip()),
         pg_host=os.getenv("POSTGRESQL_HOST", "127.0.0.1"),
         pg_port=int(os.getenv("POSTGRESQL_PORT", "5432")),
