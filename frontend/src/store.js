@@ -602,7 +602,6 @@ function ensureRun(runId, init = {}) {
     plan: null,
     errorLog: [],
     versionId: null,
-    repairRound: 0, // 已用掉的自动修复轮次（run 级，上限见后端 REPAIR_MAX_ROUNDS）
     tokens: 0,
     startedAt: Date.now(),
     endedAt: null,
@@ -737,7 +736,6 @@ function onRunStatus(runId, p) {
   if (p.intent) run.intent = p.intent
   if (typeof p.tokens === 'number' && p.tokens > 0) run.tokens = p.tokens
   if (p.error) run.errorLog = [p.error]
-  if (p.status === 'fixing') run.repairRound = Math.max(run.repairRound || 0, Number(p.round) || (run.repairRound || 0) + 1)
   if (p.status === 'succeeded' || p.status === 'failed' || p.status === 'cancelled' || p.status === 'declined') {
     run.endedAt = run.endedAt || Date.now()
   }
@@ -903,7 +901,6 @@ async function loadProject(pid) {
       plan: null,
       errorLog: r.status === 'failed' && r.error ? [r.error] : [],
       versionId: null,
-      repairRound: Number(r.repair_rounds) || 0,
       tokens: (r.tokens_in || 0) + (r.tokens_out || 0),
       startedAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
       endedAt: r.ended_at ? new Date(r.ended_at).getTime() : null,
