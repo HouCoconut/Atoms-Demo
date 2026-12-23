@@ -170,7 +170,7 @@ function startDrawerDrag(e) {
 /* ---- 右侧抽屉（代码 / 版本） ---- */
 .drawer {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 30;
-  width: 560px; max-width: 100%;
+  width: 840px; max-width: 100%;
   box-shadow: -18px 0 44px rgba(0, 0, 0, 0.5);
   will-change: transform;
 }

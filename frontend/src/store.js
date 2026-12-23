@@ -57,9 +57,10 @@ const CHAT_MIN = 300
 const CHAT_MAX = 760
 const PREVIEW_MIN = 320 // 预览区至少保留的宽度
 const RESTORE_W = 36 // 侧栏折叠后左侧恢复条的宽度
-const DRAWER_DEFAULT = 560 // 右侧抽屉（代码 / 版本）默认宽度
+const DRAWER_DEFAULT = 840 // 右侧抽屉（代码 / 版本）默认宽度
 const DRAWER_MIN = 360
-const DRAWER_MAX = 960
+const DRAWER_MAX = 1200
+const DRAWER_LEGACY_DEFAULT = 560 // 上一版默认宽度：只存过这个值（没手动拖过）的用户按新默认处理
 
 function readLayout() {
   try {
@@ -86,6 +87,9 @@ function saveLayout() {
 }
 
 const _layout = readLayout()
+const _savedDrawerW = Number(_layout.drawerW)
+const _drawerW =
+  _savedDrawerW && _savedDrawerW !== DRAWER_LEGACY_DEFAULT ? _savedDrawerW : DRAWER_DEFAULT
 /** 默认值：窄屏（≤1240）对话列默认 360，宽屏 392 */
 export const LAYOUT_DEFAULT = {
   sideW: SIDE_DEFAULT,
@@ -106,7 +110,7 @@ export const state = reactive({
   sideWidth: Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, Number(_layout.sideW) || SIDE_DEFAULT))),
   chatWidth: Math.round(Math.min(CHAT_MAX, Math.max(CHAT_MIN, Number(_layout.chatW) || LAYOUT_DEFAULT.chatW))),
   sideHidden: !!_layout.sideHidden,
-  drawerWidth: Math.round(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, Number(_layout.drawerW) || DRAWER_DEFAULT))),
+  drawerWidth: Math.round(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, _drawerW))),
   connected: false,
   booted: false,
   error: '',
