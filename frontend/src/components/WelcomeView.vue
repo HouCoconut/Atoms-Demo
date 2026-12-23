@@ -43,9 +43,6 @@ function focusBox() {
           @keydown="onKey"
         ></textarea>
         <div class="composer-bar">
-          <div class="hints">
-            <span>Enter 发送</span><span>Shift + Enter 换行</span>
-          </div>
           <button class="btn primary send" :disabled="!draft.trim()" @click="submit">
             开始生成
             <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12V4m0 0L4.5 7.5M8 4l3.5 3.5"/></svg>
@@ -99,8 +96,7 @@ textarea {
   color: var(--text); font-size: 14.5px; line-height: 1.6; padding: 2px 4px;
 }
 textarea::placeholder { color: #5d6578; }
-.composer-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding: 0 2px; }
-.hints { display: flex; gap: 14px; font-size: 11.5px; color: var(--dim); }
+.composer-bar { display: flex; align-items: center; justify-content: flex-end; margin-top: 6px; padding: 0 2px; }
 .send { height: 34px; padding: 0 14px; }
 
 .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 18px; text-align: left; }
