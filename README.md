@@ -74,6 +74,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **预览**：iframe 加载 `/preview/{project}/{version}/index.html`（响应期注入上报脚本，落库文件保持干净）；支持版本切换、桌面/手机尺寸、刷新、新窗口
 - **版本 / 导出 / 回滚**：代码与版本面板（行号、复制）、导出 ZIP（`/api/versions/{id}/download`）、回滚同步更新服务端 `active_version_id`
 - **实时与恢复**：SSE 事件流（`Last-Event-ID` 断点续传、15s 心跳）；刷新页面后按 `localStorage` 中的项目 id 从后端完整恢复对话、Plan、步骤与版本
+- **历史会话列表**：左侧栏「历史会话」常驻展示最近 50 个会话（按最近活跃时间倒序：名称 + 版本数 + 更新时间，悬停显示首条提问），点击切换会话（关闭旧 SSE、加载该项目全部消息 / 位置卡片 / run / 版本并重连事件流，当前会话高亮）；欢迎页也能直接回到历史会话；条目右侧 × 需**点两次确认**后删除（`DELETE /api/projects/{id}` 级联删除消息/run/步骤/事件/版本，正在处理或生成中的会话返回 409，仅停在「等待批准」的规划可随会话一起删除）；新建会话或收到新回复 / 新版本后列表自动刷新
 - **「演示自修复」按钮**：向当前版本上报一条模拟运行时错误，走与真实报错完全相同的修复链路（不是前端假动画）
 
 ## 前端如何消费后端
@@ -114,7 +115,8 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | --- | --- | --- |
 | GET | `/health` | PG / Redis / 模型配置状态 |
 | POST | `/api/projects` | 创建项目 `{name}` |
-| GET | `/api/projects` / `/{id}` | 列表；详情（messages、runs 含 steps、versions 含 html） |
+| GET | `/api/projects` / `/{id}` | 列表（最近活跃倒序前 50 条：`id, name, created_at, updated_at, version_count, message_count, first_message, active_version_id`）；详情（messages、runs 含 steps、versions 含 html） |
+| DELETE | `/api/projects/{id}` | 删除会话（级联删除 messages / runs / steps / events / versions）→ `{ok, id}`；消息处理中或生成中 409，不存在 404 |
 | POST | `/api/projects/{id}/messages` | `{content, location?:{lat,lon,source}\|{source:"ip"\|"manual",label,city}}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做位置解析与意图路由：build 创建 run 并规划，chat/search/clarify 直接回复，问题依赖位置但尚未确认时改为写入位置确认卡片；同项目并发 / 已有活跃 run → 409 |
 | POST | `/api/projects/{id}/location/request` | （可选，当前界面未使用）新建或复用一张不绑定消息的位置确认卡片（`meta.message_id=null`，确认后不重放消息）；同一会话若已有 pending 卡片则直接复用 |
 | POST | `/api/location-cards/{card_id}/confirm` | 提交位置卡片 `{action:"ip"\|"gps"\|"manual"\|"skip", lat?, lon?, label?}` → `{card_id, status, location, replaying}`；`gps` 需 `lat/lon`（反查失败 / IP 定位失败 409），非 pending 卡片 409；`replaying=true` 表示后台会重放原消息（SSE 会推 `card.location` 与 `turn.started`） |

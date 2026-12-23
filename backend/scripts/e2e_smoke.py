@@ -325,6 +325,32 @@ def main() -> None:
     assert "card.location" in ev_types, f"缺少 card.location 事件: {ev_types}"
     print("[12d] location card expire ok")
 
+    # 13) 历史会话：列表（按最近活跃排序 + 版本数/首条消息）→ 删除级联
+    lst = httpx.get(f"{BASE}/api/projects", timeout=10).json()["items"]
+    mine = [p for p in lst if p["id"] == pid3]
+    assert mine and mine[0]["version_count"] >= 0 and mine[0].get("first_message"), mine
+    assert "updated_at" in mine[0] and "message_count" in mine[0], mine[0]
+    tmp = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 待删除会话"}, timeout=10).json()["id"]
+    post_message(tmp, "做一个极简待办应用")
+    assert any(p["id"] == tmp for p in httpx.get(f"{BASE}/api/projects", timeout=10).json()["items"])
+    # 规划进行中（活跃 run / 轮次锁）删除应被拒绝
+    r = httpx.delete(f"{BASE}/api/projects/{tmp}", timeout=10)
+    if r.status_code == 200:
+        raise AssertionError("进行中的会话不应允许删除")
+    assert r.status_code == 409, (r.status_code, r.text)
+    # 规划完成后（waiting_approval）可删除，且级联（GET 404）
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        det = httpx.get(f"{BASE}/api/projects/{tmp}", timeout=10).json()
+        if any(x["status"] == "waiting_approval" for x in det["runs"]):
+            break
+        time.sleep(0.5)
+    r = httpx.delete(f"{BASE}/api/projects/{tmp}", timeout=10)
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    assert httpx.get(f"{BASE}/api/projects/{tmp}", timeout=10).status_code == 404
+    assert not any(p["id"] == tmp for p in httpx.get(f"{BASE}/api/projects", timeout=10).json()["items"])
+    print("[13] history list & delete ok:", "projects =", len(lst))
+
     stop.set()
     print("\nALL PASSED")
 

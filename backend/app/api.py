@@ -79,6 +79,16 @@ async def get_project(project_id: uuid.UUID) -> dict:
         raise _http(exc) from exc
 
 
+@router.delete("/projects/{project_id}")
+async def delete_project(project_id: uuid.UUID) -> dict:
+    """删除会话（级联删除消息 / run / 步骤 / 事件 / 版本）；生成中 409。"""
+    try:
+        await svc.delete_project(project_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+    return {"ok": True, "id": str(project_id)}
+
+
 @router.post("/projects/{project_id}/rollback")
 async def rollback(project_id: uuid.UUID, body: RollbackRequest) -> dict:
     try:

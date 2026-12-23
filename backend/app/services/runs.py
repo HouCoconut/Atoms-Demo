@@ -14,7 +14,7 @@ import asyncpg
 
 from ..agents.alex import run_alex
 from ..agents.mike import MikeError, run_mike
-from ..cache import acquire_run_lock, publish_event, release_run_lock
+from ..cache import acquire_run_lock, acquire_turn_lock, publish_event, release_run_lock, release_turn_lock
 from ..config import get_settings
 from ..db import pool, row_to_dict
 from ..schemas import AlexRequest, MikePlanRequest, RuntimeErrorReport
@@ -96,9 +96,53 @@ async def create_project(name: str) -> dict:
 
 
 async def list_projects() -> list[dict]:
+    """历史会话列表：按最近活跃时间倒序，附带版本数、消息数与首条用户消息（预览）。"""
     async with pool().acquire() as conn:
-        rows = await conn.fetch("SELECT * FROM projects ORDER BY created_at DESC LIMIT 50")
+        rows = await conn.fetch(
+            """
+            SELECT p.id, p.name, p.created_at, p.active_version_id,
+                   (SELECT count(*) FROM versions v WHERE v.project_id = p.id)::int AS version_count,
+                   (SELECT count(*) FROM messages m WHERE m.project_id = p.id)::int AS message_count,
+                   (SELECT m.content FROM messages m
+                     WHERE m.project_id = p.id AND m.role = 'user'
+                     ORDER BY m.created_at ASC LIMIT 1) AS first_message,
+                   GREATEST(
+                     p.created_at,
+                     COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.project_id = p.id), p.created_at),
+                     COALESCE((SELECT max(r.created_at) FROM runs r WHERE r.project_id = p.id), p.created_at),
+                     COALESCE((SELECT max(v.created_at) FROM versions v WHERE v.project_id = p.id), p.created_at)
+                   ) AS updated_at
+            FROM projects p
+            ORDER BY updated_at DESC
+            LIMIT 50
+            """
+        )
     return [row_to_dict(r) for r in rows]
+
+
+async def delete_project(project_id: uuid.UUID) -> None:
+    """删除会话（级联删除消息 / run / 步骤 / 事件 / 版本）。
+
+    有消息正在处理、或生成正在执行（规划 / 生成 / 校验 / 修复）时返回 409；
+    仅停在「等待批准」的 run 尚未有后台任务，随项目一起删除。
+    """
+    holder = str(uuid.uuid4())
+    if not await acquire_turn_lock(str(project_id), holder):
+        raise ConflictError("该项目有消息正在处理中，请稍候再删除")
+    try:
+        async with pool().acquire() as conn:
+            proj = await conn.fetchrow("SELECT id FROM projects WHERE id = $1", project_id)
+            if proj is None:
+                raise NotFoundError("项目不存在")
+            active = await conn.fetch(
+                "SELECT status FROM runs WHERE project_id = $1 AND status = ANY($2::text[])",
+                project_id, list(ACTIVE_STATUSES),
+            )
+            if any(r["status"] != "waiting_approval" for r in active):
+                raise ConflictError("该项目正在生成中，请先停止后再删除")
+            await conn.execute("DELETE FROM projects WHERE id = $1", project_id)
+    finally:
+        await release_turn_lock(str(project_id), holder)
 
 
 async def get_project(project_id: uuid.UUID) -> dict:

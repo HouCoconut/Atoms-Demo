@@ -58,6 +58,7 @@ export const state = reactive({
   connected: false,
   booted: false,
   error: '',
+  history: [], // 历史会话列表：[{id, name, createdAt, updatedAt, versions, firstMessage}]
 })
 
 export const activeVersion = computed(
@@ -375,6 +376,19 @@ function refreshRunning() {
   state.running = state.items.some((i) => i.kind === 'run' && ACTIVE.includes(i.status))
 }
 
+function isFreshEvent(ev) {
+  const ts = ev && ev.created_at ? new Date(ev.created_at).getTime() : 0
+  return !ts || Date.now() - ts < 15000
+}
+
+let histTimer = null
+function refreshHistorySoon() {
+  clearTimeout(histTimer)
+  histTimer = setTimeout(() => {
+    loadHistory()
+  }, 250)
+}
+
 function applyEvent(ev) {
   if (!ev || seenEv.has(ev.id)) return
   seenEv.add(ev.id)
@@ -389,6 +403,7 @@ function applyEvent(ev) {
       } else if (m.role === 'assistant') {
         state.thinking = false
         state.thinkStage = ''
+        if (isFreshEvent(ev)) refreshHistorySoon()
         if (state.items.some((i) => i.kind === 'assistant' && i.id === m.id)) break
         state.items.push(toAssistantItem(m))
       } else if (m.role === 'card' && m.meta && m.meta.type === 'location') {
@@ -458,6 +473,7 @@ function applyEvent(ev) {
       onPlan(ev.run_id, p)
       break
     case 'card.version':
+      if (isFreshEvent(ev)) refreshHistorySoon()
       onVersion(ev.run_id, p.version)
       break
     case 'verify.result':
@@ -523,6 +539,7 @@ function onVerify(runId, p) {
 export async function bootstrap() {
   if (state.booted) return
   state.booted = true
+  loadHistory()
   let pid = null
   try {
     pid = localStorage.getItem(LS_KEY)
@@ -535,6 +552,66 @@ export async function bootstrap() {
   } catch {
     persistProject(null)
     state.view = 'welcome'
+  }
+}
+
+/* ---------------- 历史会话 ---------------- */
+
+export async function loadHistory() {
+  try {
+    const res = await api('/projects')
+    state.history = (res.items || []).map((p) => ({
+      id: p.id,
+      name: p.name || '未命名会话',
+      createdAt: p.created_at || '',
+      updatedAt: p.updated_at || p.created_at || '',
+      versions: p.version_count || 0,
+      firstMessage: p.first_message || '',
+    }))
+  } catch {
+    /* 列表拉取失败不影响当前会话 */
+  }
+}
+
+export async function openProject(id) {
+  if (!id) return
+  if (state.view === 'workspace' && state.project?.id === id) return
+  if (state.running || state.thinking) {
+    state.error = '当前会话仍在处理中，请等待完成或先停止后再切换会话'
+    return
+  }
+  state.error = ''
+  state.mobileTab = 'chat'
+  try {
+    await loadProject(id)
+    persistProject(id)
+  } catch (err) {
+    state.error = `打开会话失败：${err.message}`
+    if (err.status === 404) {
+      try {
+        if (localStorage.getItem(LS_KEY) === id) persistProject(null)
+      } catch {
+        /* ignore */
+      }
+      if (state.project?.id === id) {
+        state.project = null
+        state.view = 'welcome'
+      }
+      loadHistory()
+    }
+  }
+}
+
+export async function deleteProject(id) {
+  if (!id) return
+  state.error = ''
+  try {
+    await api(`/projects/${id}`, { method: 'DELETE' })
+    state.history = state.history.filter((h) => h.id !== id)
+    if (state.project?.id === id) newProject()
+    loadHistory()
+  } catch (err) {
+    state.error = err.status === 409 ? err.message : `删除失败：${err.message}`
   }
 }
 
@@ -646,6 +723,7 @@ export async function sendMessage(rawText) {
       state.project = { id: proj.id, name: proj.name }
       persistProject(proj.id)
       openStream(proj.id)
+      loadHistory()
     }
     // 只附带「用户已在对话中确认过」的位置；没有位置时后端会在对话流里发位置确认卡片，不会直接弹浏览器授权
     const body = { content: text }
