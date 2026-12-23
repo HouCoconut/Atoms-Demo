@@ -38,8 +38,10 @@ _MEDIA_TYPES = {
     ".ico": "image/x-icon",
 }
 
-# 预览时注入的运行时错误上报脚本：只注入到响应里，不改落库文件（导出/下载仍是干净源码）
-_PREVIEW_REPORTER = """<script>(function(){function send(m){try{parent.postMessage({source:'atoms-preview',type:'runtime-error',payload:m},'*')}catch(e){}}window.addEventListener('error',function(e){send({message:String((e&&e.message)||'Script error'),source:(String((e&&e.filename)||'').split('/').pop()||'index.html'),lineno:Number((e&&e.lineno)||0),colno:Number((e&&e.colno)||0),stack:String((e&&e.error&&e.error.stack)||'').slice(0,1200)});},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;send({message:'Unhandled rejection: '+String((r&&r.message)||r),source:'index.html',lineno:0,colno:0,stack:String((r&&r.stack)||'').slice(0,1200)});});})();</script>"""
+# 预览时注入的运行时错误上报脚本：只注入到响应里，不改落库文件（导出/下载仍是干净源码）。
+# 浏览器扩展（如 MetaMask）会往页面注入脚本，其报错 / 未处理 Promise 拒绝不属于页面自身缺陷，
+# 这里直接忽略（filename 或 stack 指向 *-extension://），否则会误触发自动修复、白白多生成一个版本。
+_PREVIEW_REPORTER = """<script>(function(){function send(m){try{parent.postMessage({source:'atoms-preview',type:'runtime-error',payload:m},'*')}catch(e){}}function ext(s){return /-extension:\\/\\/|Failed to connect to MetaMask/i.test(String(s||''))}window.addEventListener('error',function(e){var f=String((e&&e.filename)||''),st=String((e&&e.error&&e.error.stack)||'');if(ext(f)||ext(st))return;send({message:String((e&&e.message)||'Script error'),source:(f.split('/').pop()||'index.html'),lineno:Number((e&&e.lineno)||0),colno:Number((e&&e.colno)||0),stack:st.slice(0,1200)});},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason,st=String((r&&r.stack)||'');if(ext(st)||ext(String((r&&r.message)||'')))return;send({message:'Unhandled rejection: '+String((r&&r.message)||r),source:'index.html',lineno:0,colno:0,stack:st.slice(0,1200)});});})();</script>"""
 
 
 class ProjectCreate(BaseModel):
@@ -250,11 +252,13 @@ async def cancel(run_id: uuid.UUID) -> dict:
 
 @router.post("/runs/{run_id}/runtime-errors", status_code=202)
 async def runtime_errors(run_id: uuid.UUID, body: RuntimeErrorReport, background: BackgroundTasks) -> dict:
-    """预览页捕获到运行时错误（onerror / unhandledrejection）→ 触发 Alex 自动修复（≤1 轮）。"""
+    """预览页捕获到运行时错误（onerror / unhandledrejection）→ 触发 Alex 自动修复（≤1 轮）；扩展脚本报错直接忽略。"""
     try:
         res = await svc.submit_runtime_errors(run_id, body)
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from exc
+    if not res.get("accepted"):
+        return {"accepted": False, "ignored": res.get("ignored", "")}
     background.add_task(svc.execute_runtime_repair_run, run_id, res["errors"], res["repair_round"])
     return {"accepted": True, "run_id": res["run_id"], "repair_round": res["repair_round"]}
 

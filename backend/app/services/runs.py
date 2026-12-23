@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -741,10 +742,17 @@ async def _repair_loop(
 
 # ---------------- 运行时错误上报 ----------------
 
+# 浏览器扩展（MetaMask 等）注入脚本抛出的报错：来源 / 调用栈 / 消息指向 *-extension://，不属于页面自身缺陷
+_EXT_ORIGIN_RE = re.compile(r"[a-z0-9-]+-extension://|Failed to connect to MetaMask", re.I)
+
+
 async def submit_runtime_errors(run_id: uuid.UUID, report: RuntimeErrorReport) -> dict:
     """预览页捕获到运行时错误：仅对 succeeded 且未超修复上限的 run 受理，转 fixing 并返回待执行任务信息。"""
     max_rounds = get_settings().repair_max_rounds
     msg = report.message.strip()
+    if _EXT_ORIGIN_RE.search("\n".join([msg, report.source or "", report.stack or ""])):
+        # 扩展注入脚本的噪音：不占用修复轮次、不生成新版本，直接忽略
+        return {"accepted": False, "ignored": "browser-extension"}
     lines = [msg if msg.lower().startswith(("uncaught", "error", "typeerror", "referenceerror", "syntaxerror")) else f"Uncaught {msg}"]
     lines.append(f"    at {report.source or 'index.html'}:{report.lineno or 0}:{report.colno or 0}")
     if report.stack:

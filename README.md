@@ -73,7 +73,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
 - **Verifier 校验**：确定性静态检查（HTML 结构、script/style 配对、受限存储 API、外部资源）；预览 iframe 注入脚本捕获 `error` 与 `unhandledrejection`，经 `postMessage` 上报后端
-- **自动修复闭环（≤1 轮）**：静态检查不过自动进入 `fixing`；运行时错误上报触发同一修复链路（`检测到运行时异常` → `根据错误日志自动修复` → 新版本 → `二次校验` → `succeeded / failed`）；超限返回 409
+- **自动修复闭环（≤1 轮）**：静态检查不过自动进入 `fixing`；运行时错误上报触发同一修复链路（`检测到运行时异常` → `根据错误日志自动修复` → 新版本 → `二次校验` → `succeeded / failed`）；超限返回 409。**浏览器扩展噪音不计入**：预览注入的上报脚本、前端 `reportFromPreview` 与后端 `submit_runtime_errors` 三层都会丢弃来源 / 调用栈 / 消息指向 `*-extension://`（如 MetaMask 的 `Failed to connect to MetaMask`）的报错，不占用修复轮次、不会在生成完正常版本后又自动多生成一个「修复版」，所以一次生成就是最终版本；超限的 409 前端静默处理，不再弹红色提示横幅
 - **多轮修改**：带上一版文件 + Spec + 最近对话；每轮产出不可变新版本 `v1, v2, ...`
 - **预览**：iframe 加载 `/preview/{project}/{version}/index.html`（响应期注入上报脚本，落库文件保持干净）；支持版本切换、刷新、新窗口（原工具条上的「桌面 / 手机」尺寸切换与预览上方的模拟浏览器地址条已移除，预览区就是一块干净的应用画布）
 - **版本 / 回滚**：右侧抽屉内的「代码 / 版本」面板（代码行号与复制；版本列表与回滚）、回滚同步更新服务端 `active_version_id`；ZIP 导出接口 `GET /api/versions/{id}/download` 保留，但界面侧栏的「导出 ZIP」入口已移除
@@ -88,7 +88,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **下一步修改建议（「试试」条，模型生成，不再是前端硬编码）**：每当一个版本产出并成功收尾（首次生成 / 修改 / 自动修复成功，`_mark_succeeded` 之后），后端在后台异步调 `deepseek-flash`（`app/agents/suggester.py`）生成**一句 ≤30 字的下一步修改建议**：输入是项目名、本版 `summary`、当前版本 HTML 的精简摘要（`<title>`、h1–h3、按钮文案、输入框 placeholder、前 10 个 CSS 变量、可见文字前 600 字）、最近 6 条对话与核心需求；输出要求动词开头、只提一个点、不要建议页面已有的东西；结果清洗（去编号/引号/前缀/句末标点，超 30 字截断）后写入 `versions.suggestion`，并推 SSE `card.suggestion {version_id, suggestion}`（同时写 events 表可重放）
   - 前端「试试」条显示**当前版本**（`activeVersion`）的 `suggestion`：新版本到达时先空、约 3 秒后由 SSE 填充为建议文案，点一下即把这句话发出去走真实修改流程；回滚到旧版本时显示旧版本自己的建议
   - 旧版本（该功能上线前生成的）没有建议 → 不显示「试试」条；模型超时（默认 `SUGGEST_TIMEOUT_S=25`）或调用失败 → 静默跳过，不影响版本产出与 `succeeded` 状态
-- **「演示自修复」按钮**：向当前版本上报一条模拟运行时错误，走与真实报错完全相同的修复链路（不是前端假动画）
+- **「演示自修复」按钮**：向当前版本上报一条模拟运行时错误，走与真实报错完全相同的修复链路（不是前端假动画）；当前预览版本所属的 run 已用掉 1 轮自动修复后按钮置灰（悬停提示改用对话框让 Alex 继续修改），不再触发 409 横幅
 
 ## 前端如何消费后端
 
@@ -141,7 +141,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | POST | `/api/projects/{id}/rollback` | `{version_id}` 切换当前版本 |
 | GET | `/api/runs/{id}` | run 详情（含 steps） |
 | POST | `/api/runs/{id}/approve` / `decline` / `cancel` | 审批：approve 后自动后台生成；非法状态 409 |
-| POST | `/api/runs/{id}/runtime-errors` | 预览页上报运行时错误 → 202 `{accepted, repair_round}`；状态不符或超修复上限 409 |
+| POST | `/api/runs/{id}/runtime-errors` | 预览页上报运行时错误 → 202 `{accepted, repair_round}`；扩展脚本噪音返回 `{accepted:false, ignored:"browser-extension"}`（不占轮次、不修）；状态不符或超修复上限 409 |
 | GET | `/api/versions/{id}` / `/api/versions/{id}/download` | 版本详情；下载 ZIP（干净源码） |
 | GET | `/preview/{project_id}/{version_id}/{path}` | 预览产物（HTML 响应期注入错误上报脚本，`no-store`） |
 | POST | `/api/agents/mike/plan` | 直连 Mike（不落库，调试用） |

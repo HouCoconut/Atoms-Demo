@@ -6,6 +6,19 @@ const refreshKey = ref(0)
 const src = computed(() => previewSrc(activeVersion.value))
 const iframeKey = computed(() => (activeVersion.value ? activeVersion.value.id + ':' + refreshKey.value : 'none'))
 
+// 当前预览版本所属的 run 是否已用掉自动修复轮次（上限 1 轮）；用掉后按钮置灰，不再触发 409 提示
+const repairUsed = computed(() => {
+  const v = activeVersion.value
+  if (!v?.runId) return false
+  const run = state.items.find((i) => i.kind === 'run' && i.id === v.runId)
+  return (run?.repairRound || 0) >= 1
+})
+const repairTitle = computed(() =>
+  repairUsed.value
+    ? '本版本已完成 1 轮自动修复；如需继续修改，直接在对话框发消息让 Alex 改'
+    : '向当前版本上报一条模拟运行时错误，触发 Verifier 与 Alex 真实自动修复',
+)
+
 function refresh() {
   refreshKey.value++
 }
@@ -53,7 +66,7 @@ function openNew() {
 
       <span class="flex" />
 
-      <button class="btn sm repair" :disabled="!state.versions.length || state.running" title="向当前版本上报一条模拟运行时错误，触发 Verifier 与 Alex 真实自动修复" @click="simulateIncident">
+      <button class="btn sm repair" :disabled="!state.versions.length || state.running || repairUsed" :title="repairTitle" @click="simulateIncident">
         <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5l1.1 2.4 2.6.3-1.9 1.8.5 2.6L8 8.3 5.7 9.6l.5-2.6L4.3 5.2l2.6-.3L8 2.5z"/><path d="M3 13.5h10"/></svg>
         演示自修复
       </button>
