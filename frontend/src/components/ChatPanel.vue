@@ -93,7 +93,6 @@ watch(
           @input="autoGrow"
         ></textarea>
         <div class="composer-row">
-          <span class="hint">{{ state.running ? '正在生成，可随时停止' : 'Enter 发送 · Shift + Enter 换行' }}</span>
           <button v-if="state.running" class="btn sm danger stop" @click="stopRun">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
             停止
@@ -148,8 +147,7 @@ textarea {
   color: var(--text); font-size: 13px; line-height: 1.55; padding: 2px; max-height: 120px;
 }
 textarea::placeholder { color: #5b6376; }
-.composer-row { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
-.hint { font-size: 11px; color: var(--dim); }
+.composer-row { display: flex; align-items: center; justify-content: flex-end; margin-top: 4px; }
 .send-btn {
   width: 30px; height: 30px; border-radius: 9px; border: none; display: grid; place-items: center;
   background: linear-gradient(180deg, #a99bff, #8b78ff); color: #0b0c10; transition: 0.15s;
