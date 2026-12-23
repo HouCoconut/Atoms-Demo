@@ -41,6 +41,13 @@ const version = computed(() => (run.versionId ? state.versions.find((v) => v.id 
 const retryText = computed(() => (run.phase === 'failed' ? runPromptText(run) : ''))
 const fmtTokens = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n))
 const msText = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms')
+// 明细行按行首符号判定：✓ 通过用绿色、✕ 失败用红色，其余保持默认灰
+const detailClass = (d) => {
+  const t = String(d ?? '').trimStart()
+  if (t.startsWith('✓')) return 'ok'
+  if (t.startsWith('✕') || t.startsWith('×')) return 'bad'
+  return ''
+}
 
 function toggle(step) {
   if (step.detail?.length) step.open = !step.open
@@ -78,7 +85,7 @@ function toggle(step) {
           </button>
           <transition name="fold">
             <div v-if="s.open && s.detail?.length" class="step-detail mono">
-              <div v-for="(d, i) in s.detail" :key="i" class="detail-line" :class="{ bad: s.state === 'fail' }">{{ d }}</div>
+              <div v-for="(d, i) in s.detail" :key="i" class="detail-line" :class="detailClass(d)">{{ d }}</div>
             </div>
           </transition>
         </div>
@@ -231,6 +238,7 @@ function toggle(step) {
   margin: 0 0 8px 33px; padding: 8px 10px; border-radius: 8px; background: #0d0f15;
   border: 1px solid var(--line); font-size: 11px; line-height: 1.65; color: #9aa6bd; overflow-x: auto;
 }
+.detail-line.ok { color: var(--green); }
 .detail-line.bad { color: #ff9d9d; }
 .fold-enter-active, .fold-leave-active { transition: 0.15s; }
 .fold-enter-from, .fold-leave-to { opacity: 0; }
