@@ -53,7 +53,7 @@ function startDrawerDrag(e) {
     <!-- 侧栏折叠后的恢复条：点按钮展开 -->
     <aside v-else class="side-restore" aria-label="侧栏已折叠">
       <button class="restore-btn" type="button" title="展开侧栏" aria-label="展开侧栏" @click="toggleSidebar()">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12v9H2zM6 3.5v9M10.6 6.4L8.9 8l1.7 1.6" /></svg>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.8" width="12" height="10.4" rx="2" /><path d="M6 2.8v10.4" /></svg>
       </button>
     </aside>
     <div class="main">
@@ -130,11 +130,11 @@ function startDrawerDrag(e) {
   padding-top: 13px; background: #0e1016; border-right: 1px solid var(--line);
 }
 .restore-btn {
-  width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
-  border: none; border-radius: 7px; background: transparent; color: var(--dim); transition: 0.14s;
+  width: 28px; height: 28px; display: grid; place-items: center; padding: 0;
+  border: none; border-radius: 8px; background: transparent; color: var(--dim); transition: 0.14s;
 }
 .restore-btn:hover { background: #1a1e2b; color: var(--text); }
-.restore-btn svg { width: 15px; height: 15px; }
+.restore-btn svg { width: 18px; height: 18px; }
 
 /* ---- 列宽拖拽条 ---- */
 .resizer {
