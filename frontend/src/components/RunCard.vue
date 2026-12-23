@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { state, approveRun, declineRun, setActiveVersion } from '../store'
+import { state, busy, approveRun, declineRun, setActiveVersion, retryRun, runPromptText } from '../store'
 
 const props = defineProps({ run: { type: Object, required: true } })
 const run = props.run
@@ -38,6 +38,7 @@ const elapsed = computed(() => {
 })
 
 const version = computed(() => (run.versionId ? state.versions.find((v) => v.id === run.versionId) : null))
+const retryText = computed(() => (run.phase === 'failed' ? runPromptText(run) : ''))
 const fmtTokens = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n))
 const msText = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms')
 
@@ -89,6 +90,21 @@ function toggle(step) {
         </div>
         <pre class="mono">{{ run.errorLog.join('\n') }}</pre>
       </div>
+
+      <!-- 失败重试：用同一句指令重新走一遍流程 -->
+      <div v-if="run.phase === 'failed'" class="retry-row">
+        <button
+          class="btn sm retry-btn"
+          type="button"
+          :disabled="busy"
+          :title="busy ? '当前正在处理其他任务，完成后再重试' : retryText ? `重新发送：${retryText}` : '重新发送原始指令'"
+          @click="retryRun(run.id)"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.55"/><path d="M13 2.8v2.7h-2.7"/></svg>
+          重试
+        </button>
+        <span class="retry-hint">{{ busy ? '当前任务处理中，完成后再重试' : '用同一句指令重新执行' }}</span>
+      </div>
     </div>
 
     <!-- Plan + Spec 卡片 -->
@@ -103,6 +119,7 @@ function toggle(step) {
         </span>
         <span v-if="run.phase === 'waiting'" class="pill amber"><span class="dot"></span>待批准</span>
         <span v-else-if="['running', 'verifying', 'fixing', 'done'].includes(run.phase)" class="pill green"><span class="dot"></span>已批准</span>
+        <span v-else-if="run.phase === 'failed'" class="pill red"><span class="dot"></span>未完成</span>
         <span v-else class="pill"><span class="dot"></span>{{ run.phase === 'declined' ? '已放弃' : '未执行' }}</span>
       </header>
 
@@ -222,6 +239,11 @@ function toggle(step) {
 .err-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #ffb4b4; margin-bottom: 4px; }
 .err-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
 .err-box pre { margin: 0; font-size: 10.5px; line-height: 1.6; color: #ffc9c9; white-space: pre-wrap; word-break: break-word; }
+
+.retry-row { display: flex; align-items: center; gap: 9px; padding: 2px 2px 8px; flex-wrap: wrap; }
+.retry-btn { gap: 5px; }
+.retry-btn svg { width: 12px; height: 12px; flex: none; }
+.retry-hint { font-size: 11px; color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 卡片 */
 .card { background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-md); padding: 12px 13px; }

@@ -597,6 +597,7 @@ function ensureRun(runId, init = {}) {
     phase: init.phase || 'planning',
     status: init.status || 'queued',
     intent: init.intent || (state.versions.length ? 'modify' : 'create'),
+    triggerMessageId: init.triggerMessageId || null, // 触发本次 run 的用户消息（失败重试时用它取原文）
     steps: [],
     plan: null,
     errorLog: [],
@@ -684,7 +685,7 @@ function applyEvent(ev) {
     case 'run.created':
       state.thinking = false
       state.thinkStage = ''
-      ensureRun(ev.run_id, { phase: 'planning', status: 'queued' })
+      ensureRun(ev.run_id, { phase: 'planning', status: 'queued', triggerMessageId: p.message_id || null })
       refreshRunning()
       break
     case 'run.status':
@@ -897,6 +898,7 @@ async function loadProject(pid) {
       phase: PHASE[r.status] || 'planning',
       status: r.status,
       intent: r.intent || 'create',
+      triggerMessageId: r.trigger_message_id || null,
       steps: [],
       plan: null,
       errorLog: r.status === 'failed' && r.error ? [r.error] : [],
@@ -1058,6 +1060,36 @@ export async function stopRun() {
   } catch (err) {
     state.error = `停止失败：${err.message}`
   }
+}
+
+/* ---------------- 失败重试：用触发该 run 的原始指令重新发送 ---------------- */
+
+/** 取触发某次 run 的用户消息原文（优先按 triggerMessageId，缺失时回退到它之前最近的一条用户消息） */
+export function runPromptText(run) {
+  if (!run) return ''
+  if (run.triggerMessageId) {
+    const m = state.items.find((i) => i.kind === 'user' && i.id === run.triggerMessageId)
+    if (m && m.text) return m.text
+  }
+  const idx = state.items.indexOf(run)
+  for (let i = (idx < 0 ? state.items.length : idx) - 1; i >= 0; i--) {
+    const it = state.items[i]
+    if (it.kind === 'user' && it.text) return it.text
+  }
+  return ''
+}
+
+/** 重试失败的 run：把原始指令重新发一遍（走正常的意图路由 → 规划/审批/生成流程） */
+export async function retryRun(runId) {
+  if (busy.value) return false
+  const run = state.items.find((i) => i.kind === 'run' && i.id === runId)
+  if (!run) return false
+  const text = runPromptText(run)
+  if (!text) {
+    state.error = '找不到这条失败记录对应的原始指令，请在输入框重新描述后再发送'
+    return false
+  }
+  return sendMessage(text)
 }
 
 /* ---------------- 运行时错误 → 真实自动修复 ---------------- */
