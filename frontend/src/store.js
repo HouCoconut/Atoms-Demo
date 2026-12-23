@@ -55,6 +55,7 @@ export const state = reactive({
   thinking: false, // 已发出消息、等待回复/路由结果（chat/search/clarify 或 build 的规划阶段）
   thinkStage: '', // routing | planning | chat | search | clarify
   mobileTab: 'chat',
+  drawer: null, // 右侧抽屉：null | 'code'（代码）| 'versions'（版本）
   connected: false,
   booted: false,
   error: '',
@@ -66,6 +67,17 @@ export const activeVersion = computed(
 )
 
 export const busy = computed(() => state.running || state.thinking)
+
+/* ---------------- 右侧抽屉：代码 / 版本（按需滑出，默认关闭） ---------------- */
+
+export function openDrawer(tab) {
+  if (tab !== 'code' && tab !== 'versions') return
+  state.drawer = state.drawer === tab ? null : tab
+}
+
+export function closeDrawer() {
+  state.drawer = null
+}
 
 /* ---------------- 地理位置（在对话流卡片中确认，不直接弹浏览器授权） ---------------- */
 
@@ -621,6 +633,7 @@ async function loadProject(pid) {
   state.items = []
   state.versions = []
   state.activeVersionId = null
+  state.drawer = null
   state.error = ''
   seenEv.clear()
 
@@ -703,6 +716,7 @@ export function newProject() {
   state.thinking = false
   state.thinkStage = ''
   state.mobileTab = 'chat'
+  state.drawer = null
   state.error = ''
 }
 
@@ -836,6 +850,10 @@ if (typeof window !== 'undefined') {
     const d = e.data
     if (!d || d.source !== 'atoms-preview' || d.type !== 'runtime-error') return
     reportFromPreview(d.payload)
+  })
+  // Esc 关闭右侧代码/版本抽屉
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.drawer) closeDrawer()
   })
 }
 

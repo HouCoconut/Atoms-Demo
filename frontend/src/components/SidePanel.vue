@@ -1,9 +1,14 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, activeVersion, setActiveVersion } from '../store'
+import { state, activeVersion, setActiveVersion, closeDrawer } from '../store'
 
-const tab = ref('code')
+// 当前页签直接由右侧抽屉状态决定：null（关闭）时保持默认「代码」
+const tab = computed(() => state.drawer || 'code')
 const copied = ref(false)
+
+function setTab(t) {
+  state.drawer = t
+}
 
 const lines = computed(() => (activeVersion.value?.html || '').split('\n'))
 const sizeKb = computed(() => activeVersion.value ? Math.max(1, Math.round(activeVersion.value.html.length / 1024)) : 0)
@@ -25,9 +30,12 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 <template>
   <aside class="side">
     <div class="tabs">
-      <button :class="{ on: tab === 'code' }" @click="tab = 'code'">代码</button>
-      <button :class="{ on: tab === 'versions' }" @click="tab = 'versions'">
+      <button :class="{ on: tab === 'code' }" @click="setTab('code')">代码</button>
+      <button :class="{ on: tab === 'versions' }" @click="setTab('versions')">
         版本<span v-if="state.versions.length" class="count">{{ state.versions.length }}</span>
+      </button>
+      <button class="close-btn" type="button" title="关闭面板 (Esc)" aria-label="关闭面板" @click="closeDrawer">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
       </button>
     </div>
 
@@ -73,8 +81,8 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 </template>
 
 <style scoped>
-.side { height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--bg-soft); border-left: 1px solid var(--line); }
-.tabs { flex: none; height: 46px; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+.side { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--bg-soft); border-left: 1px solid var(--line); }
+.tabs { flex: none; height: 46px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--line); }
 .tabs button {
   height: 30px; padding: 0 11px; border-radius: 8px; border: none; background: transparent;
   color: var(--dim); font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px;
@@ -82,6 +90,12 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 .tabs button:hover { color: var(--sub); }
 .tabs button.on { background: var(--panel-3); color: var(--text); font-weight: 500; }
 .count { font-size: 10px; background: #262c3b; color: #a9b2c6; border-radius: 6px; padding: 1px 5px; font-family: var(--mono); }
+.close-btn {
+  margin-left: auto; width: 26px; height: 26px; flex: none; display: grid; place-items: center; padding: 0;
+  border: none; border-radius: 7px; background: transparent; color: var(--dim); transition: 0.14s;
+}
+.close-btn svg { width: 10px; height: 10px; }
+.close-btn:hover { background: var(--panel-3); color: var(--text); }
 
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .filebar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }

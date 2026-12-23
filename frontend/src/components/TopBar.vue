@@ -195,7 +195,7 @@ function onDelete(h) {
 .sidebar .btn { width: 100%; height: 34px; justify-content: center; padding: 0 10px; }
 .spinning { animation: spin 1s linear infinite; width: 8px; height: 8px; border: 1.5px solid currentColor; border-top-color: transparent; background: transparent; }
 
-@media (max-width: 860px) {
+@media (max-width: 1080px) {
   .sidebar { width: 56px; padding: 14px 10px 12px; align-items: center; }
   .brand { align-self: center; padding: 0; }
   .brand-name, .section-label, .proj, .st-text, .tokens, .sidebar .btn .label, .hist { display: none; }

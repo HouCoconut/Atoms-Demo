@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, activeVersion, setActiveVersion, simulateIncident, previewSrc } from '../store'
+import { state, activeVersion, setActiveVersion, simulateIncident, previewSrc, openDrawer } from '../store'
 
 const device = ref('desktop')
 const refreshKey = ref(0)
@@ -29,6 +29,29 @@ function openNew() {
         <svg class="sel-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
       </div>
       <span v-if="activeVersion" class="pill green"><span class="dot"></span>{{ activeVersion.label }}</span>
+
+      <div class="drawer-btns" role="group" title="代码 / 版本面板">
+        <button
+          type="button"
+          :class="{ on: state.drawer === 'code' }"
+          :aria-pressed="state.drawer === 'code'"
+          :title="state.drawer === 'code' ? '收起代码面板' : '查看代码'"
+          @click="openDrawer('code')"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 4.6L2.2 8l3.4 3.4M10.4 4.6L13.8 8l-3.4 3.4"/></svg>
+          代码
+        </button>
+        <button
+          type="button"
+          :class="{ on: state.drawer === 'versions' }"
+          :aria-pressed="state.drawer === 'versions'"
+          :title="state.drawer === 'versions' ? '收起版本面板' : '查看版本历史'"
+          @click="openDrawer('versions')"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.6v2.6H5.1"/><path d="M8 5.2V8l2 1.3"/></svg>
+          版本<span v-if="state.versions.length" class="vb-count">{{ state.versions.length }}</span>
+        </button>
+      </div>
 
       <span class="flex" />
 
@@ -119,6 +142,16 @@ function openNew() {
 .device-toggle button.on { background: var(--panel-3); color: var(--text); }
 .device-toggle button:hover:not(.on) { color: var(--sub); }
 
+.drawer-btns { flex: none; display: inline-flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 2px; gap: 2px; }
+.drawer-btns button {
+  height: 24px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--dim);
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 1; white-space: nowrap; transition: 0.14s;
+}
+.drawer-btns button svg { width: 12px; height: 12px; flex: none; }
+.drawer-btns button:hover:not(.on) { color: var(--sub); }
+.drawer-btns button.on { background: var(--panel-3); color: var(--text); }
+.vb-count { font-size: 10px; font-family: var(--mono); color: #9d8cff; }
+
 .repair { flex: none; height: 28px; white-space: nowrap; color: #c9c1ff; border-color: rgba(157, 140, 255, 0.28); background: rgba(157, 140, 255, 0.08); }
 .repair:hover:not(:disabled) { background: rgba(157, 140, 255, 0.16); border-color: rgba(157, 140, 255, 0.45); }
 .toolbar .pill { flex: none; white-space: nowrap; }
@@ -173,8 +206,14 @@ iframe { flex: 1; width: 100%; border: none; background: #fff; min-height: 0; }
 .av.alex { background: linear-gradient(135deg, #9ef0be, #3ecf84); }
 .av.verifier { background: linear-gradient(135deg, #ffd98a, #f0a726); }
 
+@media (max-width: 1180px) {
+  .ver-select { display: none; }
+}
 @media (max-width: 900px) {
   .repair { padding: 0 8px; }
   .frame.mobile { width: 320px; }
+}
+@media (max-width: 860px) {
+  .tb-title, .repair { display: none; }
 }
 </style>
