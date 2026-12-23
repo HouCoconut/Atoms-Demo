@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { state, busy, sendMessage, stopRun } from '../store'
+import { state, busy, geo, locate, sendMessage, stopRun } from '../store'
 import RunCard from './RunCard.vue'
 
 const draft = ref('')
@@ -44,6 +44,7 @@ function hostOf(url) {
 }
 
 const THINK_LABEL = {
+  locating: '正在获取位置…',
   routing: '正在理解你的意图…',
   planning: '正在生成执行计划…',
   chat: '正在思考…',
@@ -51,6 +52,29 @@ const THINK_LABEL = {
   clarify: '正在整理回复…',
 }
 const thinkingLabel = computed(() => THINK_LABEL[state.thinkStage] || '正在处理…')
+
+const geoShort = computed(() => (geo.city || geo.label || '').replace(/市$/, ''))
+const geoAccurate = computed(() => geo.source === 'gps' && geo.lat != null)
+const geoApprox = computed(() => geo.source === 'ip' && !!(geo.label || geo.city))
+const geoText = computed(() => {
+  if (geo.status === 'requesting') return '定位中…'
+  if (geoAccurate.value) return geoShort.value || '已定位'
+  if (geoApprox.value) return (geoShort.value || '已定位') + ' · 近似'
+  return geo.status === 'none' ? '未开启定位' : '开启定位'
+})
+const geoClass = computed(() => ({
+  ok: geoAccurate.value,
+  ip: geoApprox.value,
+  requesting: geo.status === 'requesting',
+}))
+const geoTitle = computed(() => {
+  if (geoAccurate.value) return `当前位置：${geo.label || geo.city || '已定位'}（点击重新定位）`
+  if (geoApprox.value) return `近似位置：${geo.label}（基于 IP 估算，仅到城市；点击尝试精确定位）`
+  return '点击获取当前位置，用于「我这里」的天气、本地资讯等查询'
+})
+function onGeoClick() {
+  locate(true)
+}
 
 const suggestion = computed(() => {
   if (!state.project || busy.value) return ''
@@ -167,6 +191,10 @@ watch(
           @input="autoGrow"
         ></textarea>
         <div class="composer-row">
+          <button class="geo-chip" :class="geoClass" type="button" :title="geoTitle" @click="onGeoClick">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-3.9 4.5-7.5a4.5 4.5 0 1 0-9 0C3.5 10.1 8 14 8 14z"/><circle cx="8" cy="6.5" r="1.6"/></svg>
+            <span>{{ geoText }}</span>
+          </button>
           <button v-if="state.running" class="btn sm danger stop" @click="stopRun">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
             停止
@@ -259,6 +287,17 @@ textarea {
 }
 textarea::placeholder { color: #5b6376; }
 .composer-row { display: flex; align-items: center; justify-content: flex-end; margin-top: 4px; }
+.geo-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 6px; margin-right: auto;
+  max-width: 150px; border-radius: 999px; border: 1px solid var(--line); background: transparent;
+  color: var(--dim); font-size: 11px; line-height: 1; white-space: nowrap; transition: 0.15s;
+}
+.geo-chip svg { width: 11px; height: 11px; flex: none; }
+.geo-chip span { overflow: hidden; text-overflow: ellipsis; }
+.geo-chip:hover { color: var(--sub); border-color: var(--line-2); background: rgba(255, 255, 255, 0.025); }
+.geo-chip.ok { color: #7ee7a8; border-color: rgba(74, 222, 128, 0.25); background: rgba(74, 222, 128, 0.06); }
+.geo-chip.ip { color: #f4c553; border-color: rgba(251, 191, 36, 0.25); background: rgba(251, 191, 36, 0.06); }
+.geo-chip.requesting { opacity: 0.65; }
 .send-btn {
   width: 30px; height: 30px; border-radius: 9px; border: none; display: grid; place-items: center;
   background: linear-gradient(180deg, #a99bff, #8b78ff); color: #0b0c10; transition: 0.15s;

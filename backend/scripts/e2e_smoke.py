@@ -228,6 +228,26 @@ def main() -> None:
     assert httpx.post(f"{BASE}/api/runs/{run5}/cancel", timeout=10).json()["status"] == "cancelled"
     print("[10d] route=build ok: 同一会话先聊天后建站，仍正常进入规划与审批")
 
+    # 11) 地理位置：经纬度 → 城市；带位置的消息让「我这里」类查询直接落到城市；消息 meta 只存城市级信息
+    g = httpx.get(f"{BASE}/api/geo/reverse", params={"lat": 30.2741, "lon": 120.1551}, timeout=20).json()
+    assert "杭州" in g.get("label", "") and "杭州" in g.get("city", ""), g
+    ipg = httpx.get(f"{BASE}/api/geo/ip", timeout=20)
+    assert ipg.status_code in (200, 503), ipg.text
+    pid4 = httpx.post(f"{BASE}/api/projects", json={"name": "E2E 定位"}, timeout=10).json()["id"]
+    r = httpx.post(
+        f"{BASE}/api/projects/{pid4}/messages",
+        json={"content": "今天我这里天气怎么样？", "location": {"lat": 30.2741, "lon": 120.1551, "source": "gps"}},
+        timeout=15,
+    )
+    assert r.status_code == 202, r.text
+    msg, detail = wait_assistant(pid4, 0)
+    assert (msg["meta"] or {}).get("intent") == "search", msg["meta"]
+    assert "杭州" in msg["content"], msg["content"]
+    user_msg = [m for m in detail["messages"] if m["role"] == "user"][0]
+    assert (user_msg["meta"] or {}).get("location", {}).get("label") == "浙江省杭州市", user_msg["meta"]
+    assert '"lat"' not in json.dumps(user_msg["meta"], ensure_ascii=False), "消息 meta 不应保存原始坐标"
+    print("[11] geolocation ok:", g["label"], "| ip:", ipg.status_code, "| 回复:", msg["content"][:36].replace("\n", " "), "…")
+
     stop.set()
     print("\nALL PASSED")
 

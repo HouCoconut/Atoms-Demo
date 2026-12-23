@@ -17,7 +17,8 @@ from ..agents.responder import ReplyError, chat_reply, clarify_reply, web_search
 from ..agents.router import RouterError, route_intent
 from ..cache import acquire_turn_lock, release_turn_lock
 from ..db import pool
-from ..schemas import ReplyResult, RouteDecision, RouterRequest, UsageMeta
+from ..schemas import GeoPoint, ReplyResult, RouteDecision, RouterRequest, UsageMeta
+from .geo import GeoInfo, reverse_geocode
 from .runs import ACTIVE_STATUSES, ConflictError, NotFoundError, emit_event, execute_mike_run, start_run
 
 log = logging.getLogger("atoms.turns")
@@ -58,10 +59,13 @@ async def begin_turn(project_id: uuid.UUID, content: str) -> dict:
     return {"turn_id": str(turn_id), "message_id": str(msg_id), "status": "routing"}
 
 
-async def execute_turn(turn_id: uuid.UUID, project_id: uuid.UUID, message_id: uuid.UUID, content: str) -> None:
-    """后台任务：意图识别 → build 走 Mike/审批流；其余直接生成回复落库。失败不抛出，发 message.failed。"""
+async def execute_turn(
+    turn_id: uuid.UUID, project_id: uuid.UUID, message_id: uuid.UUID, content: str, location: GeoPoint | None = None
+) -> None:
+    """后台任务：位置解析 → 意图识别 → build 走 Mike/审批流；其余直接生成回复落库。失败不抛出，发 message.failed。"""
     intent = ""
     try:
+        geo_label, _geo = await _resolve_location(message_id, location)
         async with pool().acquire() as conn:
             proj = await conn.fetchrow("SELECT name, active_version_id FROM projects WHERE id = $1", project_id)
             history_rows = await conn.fetch(
@@ -80,6 +84,7 @@ async def execute_turn(turn_id: uuid.UUID, project_id: uuid.UUID, message_id: uu
                 project_name=proj["name"] if proj else None,
                 has_app=has_version,
                 history=history,
+                location=geo_label,
             )
         )
         intent = decision.intent
@@ -95,13 +100,13 @@ async def execute_turn(turn_id: uuid.UUID, project_id: uuid.UUID, message_id: uu
 
         if intent == "search":
             await emit_event(project_id, None, "turn.stage", {"message_id": str(message_id), "stage": "search"})
-            reply = await web_search_reply(content, history)
+            reply = await web_search_reply(content, history, location=geo_label)
         elif intent == "clarify":
             await emit_event(project_id, None, "turn.stage", {"message_id": str(message_id), "stage": "clarify"})
-            reply = await clarify_reply(content, history)
+            reply = await clarify_reply(content, history, location=geo_label)
         else:
             await emit_event(project_id, None, "turn.stage", {"message_id": str(message_id), "stage": "chat"})
-            reply = await chat_reply(content, history)
+            reply = await chat_reply(content, history, location=geo_label)
 
         msg = await _save_assistant(project_id, decision, reply, route_meta)
         await emit_event(project_id, None, "message.created", {"message": msg})
@@ -116,6 +121,42 @@ async def execute_turn(turn_id: uuid.UUID, project_id: uuid.UUID, message_id: uu
             await release_turn_lock(str(project_id), str(turn_id))
         except Exception:  # noqa: BLE001
             log.exception("failed to release turn lock")
+
+
+async def _resolve_location(message_id: uuid.UUID, location: GeoPoint | None) -> tuple[str | None, GeoInfo | None]:
+    """得到用户位置的中文城市标签，并把城市级结果写回 user 消息 meta（不落原始坐标）。
+
+    - 有经纬度（gps）：反向地理编码成城市；编码服务不可用时退回前端给的 label
+    - 只有城市标签（ip 估算）：直接使用（前端来自 /api/geo/ip，服务端已缓存）
+    """
+    if location is None:
+        return None, None
+    geo: GeoInfo | None = None
+    if location.lat is not None and location.lon is not None:
+        try:
+            geo = await reverse_geocode(location.lat, location.lon, source=location.source)
+        except ValueError:
+            geo = None
+        if geo is not None and not geo.label and location.label:
+            geo = GeoInfo(lat=geo.lat, lon=geo.lon, city=(location.city or "").strip(), label=location.label.strip(), source=location.source)
+    elif location.label or location.city:
+        geo = GeoInfo(
+            city=(location.city or "").strip(),
+            label=(location.label or location.city or "").strip(),
+            source="ip",
+        )
+    if geo is None or not geo.label:
+        return None, geo
+    try:
+        async with pool().acquire() as conn:
+            await conn.execute(
+                "UPDATE messages SET meta = $2 WHERE id = $1",
+                message_id,
+                {"location": {"label": geo.label, "city": geo.city, "province": geo.province, "country": geo.country, "source": geo.source or location.source}},
+            )
+    except Exception:  # noqa: BLE001 —— 写回失败不影响本轮
+        log.warning("save message location failed", exc_info=True)
+    return geo.label, geo
 
 
 async def _save_assistant(project_id: uuid.UUID, decision: RouteDecision, reply: ReplyResult, route_meta: UsageMeta) -> dict[str, Any]:

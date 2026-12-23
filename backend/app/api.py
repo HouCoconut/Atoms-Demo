@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field
 
 from . import cache
 from .agents.mike import MikeError, run_mike
-from .schemas import MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
+from .schemas import GeoPoint, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
+from .services import geo as geo_svc
 from .services import runs as svc
 from .services import turns as turn_svc
 
@@ -47,6 +48,7 @@ class ProjectCreate(BaseModel):
 
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
+    location: GeoPoint | None = None
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -98,7 +100,7 @@ async def post_message(project_id: uuid.UUID, body: MessageCreate, background: B
         raise _http(exc) from exc
     background.add_task(
         turn_svc.execute_turn,
-        uuid.UUID(res["turn_id"]), project_id, uuid.UUID(res["message_id"]), body.content.strip(),
+        uuid.UUID(res["turn_id"]), project_id, uuid.UUID(res["message_id"]), body.content.strip(), body.location,
     )
     return res
 
@@ -267,6 +269,39 @@ async def preview_file(project_id: uuid.UUID, version_id: uuid.UUID, path: str =
     if isinstance(content, str):
         return Response(content=content, media_type=media, headers=headers)
     return Response(content=content, media_type=media, headers=headers)
+
+
+# ---------------- 地理位置 ----------------
+
+def _client_ip(request: Request) -> str | None:
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    real = request.headers.get("x-real-ip", "").strip()
+    if real:
+        return real
+    return request.client.host if request.client else None
+
+
+@router.get("/geo/reverse")
+async def geo_reverse(lat: float, lon: float) -> dict:
+    """经纬度 → 城市（BigDataCloud 反向地理编码，Redis 缓存 24h；服务不可用时 resolved=false 降级）。"""
+    try:
+        info = await geo_svc.reverse_geocode(lat, lon, source="gps")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**info.to_dict(), "resolved": bool(info.label)}
+
+
+@router.get("/geo/ip")
+async def geo_ip(request: Request) -> dict:
+    """按客户端 IP 粗略估算城市（浏览器定位被拒绝/不可用时的兜底）。"""
+    info = await geo_svc.locate_by_ip(_client_ip(request))
+    if info is None or not info.label:
+        raise HTTPException(status_code=503, detail="IP 定位暂不可用")
+    return {**info.to_dict(), "resolved": True}
 
 
 # ---------------- 直连 Agent（调试/冒烟，不落库） ----------------

@@ -17,7 +17,8 @@ backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/api.py                /api 路由 + /preview 静态产物路由（注入运行时错误上报脚本）
   app/agents/               mike.py（规划）、alex.py（工程）、router.py（意图路由）、responder.py（对话/澄清/联网搜索）、prompts.py
   app/services/runs.py      run 编排 / 状态机 / 事件 / 版本
-  app/services/turns.py     消息轮次：落库 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
+  app/services/turns.py     消息轮次：位置解析 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
+  app/services/geo.py       地理位置：经纬度反向地理编码（BigDataCloud）+ IP 城市估算（pconline → ipwho.is → ipinfo.io）
   app/services/verifier.py  Verifier 确定性静态校验
   app/db.py, cache.py, config.py, schemas.py
   app/sql/schema.sql        projects / messages / runs / steps / events / versions
@@ -58,6 +59,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - `chat`：建站 / 产品 / 技术咨询 → 模型如实回答（不确定就明说），纯文本 ≤180 字
   - `search`：新闻、价格、行情等实时信息 → 调用 DeepSeek 服务端联网搜索工具 `deepseek_web_search`（非思考模式），回答下方附来源列表（站点 + 标题，可点击）
   - `clarify`：消息含糊或缺关键信息 → 反问一句并给出 2–3 个选项让用户补充；同一会话里聊天、搜索、建站可自由切换
+- **地理位置（「我这里」类查询）**：发送消息时自动附带当前位置——优先浏览器定位（`navigator.geolocation`，经纬度经后端反查成中文城市），被拒绝/不可用时退回服务端按 IP 估算城市（标注「近似」）；位置只以城市级信息写入消息 `meta`，不保存原始坐标。Router 与对话/搜索模型都会收到「用户当前位置」，例如「今天我这里天气怎么样？」会直接检索并回答 `杭州今天…` 而不是反问城市；输入框左下角的定位胶囊显示当前状态（绿色=精确定位、黄色=IP 近似、灰色=未开启），点击可重新定位
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
 - **Verifier 校验**：确定性静态检查（HTML 结构、script/style 配对、受限存储 API、外部资源）；预览 iframe 注入脚本捕获 `error` 与 `unhandledrejection`，经 `postMessage` 上报后端
@@ -97,6 +99,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - `build` → 以同一 `message_id` 创建 run（`runs.trigger_message_id`），后续完全复用 Mike → 审批 → Alex 流程
   - `chat / search / clarify` → 不建 run、不占生成锁，回复写入 `messages(role='assistant', meta={intent, reason, queries, sources, reply_meta, route_meta, tokens})` 并推 `message.created`
   - 任何一步失败 → `message.failed`（含原因）；同一项目已有活跃 run 或上一轮尚未结束时返回 409
+- **位置上下文**：`turns.execute_turn` 先解析 `location`（经纬度 → `services/geo.py` 反查城市；仅城市标签则直接采用），把 `{label, city, province, country, source}` 写回 user 消息 `meta.location`，再作为「用户当前位置」注入 Router 输入与 chat / search 的 system prompt；位置未知时 prompt 明确要求模型不得把历史对话里的城市当作用户所在地，要反问用户所在城市
 
 ### API 一览
 
@@ -105,7 +108,9 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | GET | `/health` | PG / Redis / 模型配置状态 |
 | POST | `/api/projects` | 创建项目 `{name}` |
 | GET | `/api/projects` / `/{id}` | 列表；详情（messages、runs 含 steps、versions 含 html） |
-| POST | `/api/projects/{id}/messages` | `{content}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做意图路由：build 创建 run 并规划，chat/search/clarify 直接回复；同项目并发 / 已有活跃 run → 409 |
+| POST | `/api/projects/{id}/messages` | `{content, location?:{lat,lon,source}\|{source:"ip",label,city}}` → 202 `{turn_id, message_id, status:"routing"}`；后台先做位置解析与意图路由：build 创建 run 并规划，chat/search/clarify 直接回复；同项目并发 / 已有活跃 run → 409 |
+| GET | `/api/geo/reverse?lat=&lon=` | 经纬度 → 中文城市 `{lat, lon, country, province, city, district, label, source, resolved}`（Redis 缓存 24h；服务不可用时 `resolved=false` 降级） |
+| GET | `/api/geo/ip` | 按客户端 IP（`X-Forwarded-For` / 连接地址）估算城市，浏览器定位不可用时的兜底；失败 503 |
 | GET | `/api/projects/{id}/stream?after=` | SSE：`id:` + `data:`(JSON)；支持 `Last-Event-ID` / `?after=` 续传 |
 | GET | `/api/projects/{id}/events?after=&limit=` | 事件回放（非 SSE） |
 | POST | `/api/projects/{id}/rollback` | `{version_id}` 切换当前版本 |
@@ -130,4 +135,5 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - 生成产物限定单文件 `index.html`（无多页路由 / 构建步骤），多文件与框架工程化是后续演进方向
 - 运行时校验依赖预览页上报（用户打开预览才触发），无头浏览器端到端校验（Playwright）列为 P1
 - chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
+- 地理位置：浏览器定位需要安全上下文（HTTPS 或 localhost）且需用户授权；HTTP 部署或用户拒绝时退化为 IP 城市估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话
 - 尚未做登录与多租户隔离；高并发演进（执行面独立 Worker、Redis Streams、对象存储、沙箱池）见 `docs/architecture-design.md` 与 `docs/mvp-scope.md`

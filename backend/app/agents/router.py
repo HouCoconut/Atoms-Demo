@@ -53,6 +53,10 @@ def _today_str() -> str:
 
 def _build_user_content(req: RouterRequest) -> str:
     parts: list[str] = [f"今天日期：{_today_str()}（北京时间）"]
+    if req.location:
+        parts.append(f"用户当前位置：{req.location}（用户说「我这里 / 本地 / 附近 / 这边」时指的就是这里）")
+    else:
+        parts.append("用户当前位置：未知（用户未授权定位）")
     if req.project_name:
         parts.append(f"当前项目：{req.project_name}（{'已有生成版本' if req.has_app else '尚未生成过页面'}）")
     if req.history:

@@ -122,11 +122,22 @@ class RouteDecision(BaseModel):
     )
 
 
+class GeoPoint(BaseModel):
+    """前端上报的位置：浏览器定位给经纬度（source=gps）；IP 估算只给城市标签（source=ip，可无经纬度）。"""
+
+    lat: float | None = Field(default=None, ge=-90, le=90, description="纬度（gps 定位时必填）")
+    lon: float | None = Field(default=None, ge=-180, le=180, description="经度（gps 定位时必填）")
+    source: Literal["gps", "ip"] = Field(default="gps", description="gps=浏览器定位，ip=IP 估算")
+    label: str | None = Field(default=None, max_length=60, description="前端已解析的城市标签（IP 估算时直接给出，如「浙江省杭州市」）")
+    city: str | None = Field(default=None, max_length=40, description="城市名（IP 估算时可选）")
+
+
 class RouterRequest(BaseModel):
     message: str = Field(min_length=1)
     project_name: str | None = None
     has_app: bool = Field(default=False, description="当前项目是否已有生成过的版本（有版本时的修改诉求优先 build）")
     history: list[str] = Field(default_factory=list, description="最近对话（role: content 形式）")
+    location: str | None = Field(default=None, description="用户当前位置的中文标签，如「浙江省杭州市」；未知为空")
 
 
 class ReplyResult(BaseModel):

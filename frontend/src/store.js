@@ -66,6 +66,162 @@ export const activeVersion = computed(
 
 export const busy = computed(() => state.running || state.thinking)
 
+/* ---------------- 地理位置（浏览器定位 → IP 估算兜底） ---------------- */
+
+const GEO_KEY = 'atoms.geo'
+const GEO_DENIED_KEY = 'atoms.geoDenied'
+const GEO_FRESH_MS = 12 * 3600 * 1000
+
+export const geo = reactive({
+  status: 'idle', // idle | requesting | ok(精确) | ip(近似) | none
+  label: '',
+  city: '',
+  lat: null,
+  lon: null,
+  source: '', // gps | ip
+  ts: 0,
+  denied: false, // 浏览器定位权限被拒绝（持久化，避免反复弹窗）
+  tried: false, // 本次页面生命周期内是否已尝试过浏览器定位
+})
+
+function initGeoCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GEO_KEY) || 'null')
+    const hasPlace = raw && (raw.lat != null || raw.label || raw.city)
+    if (hasPlace && Date.now() - (raw.ts || 0) < GEO_FRESH_MS) {
+      Object.assign(geo, {
+        status: raw.source === 'ip' ? 'ip' : 'ok',
+        label: raw.label || '',
+        city: raw.city || '',
+        lat: raw.lat ?? null,
+        lon: raw.lon ?? null,
+        source: raw.source || 'gps',
+        ts: raw.ts,
+      })
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    geo.denied = localStorage.getItem(GEO_DENIED_KEY) === '1'
+  } catch {
+    /* ignore */
+  }
+}
+initGeoCache()
+
+function saveGeoCache() {
+  try {
+    if (geo.lat == null && !geo.label && !geo.city) return
+    localStorage.setItem(
+      GEO_KEY,
+      JSON.stringify({ label: geo.label, city: geo.city, lat: geo.lat, lon: geo.lon, source: geo.source, ts: geo.ts }),
+    )
+  } catch {
+    /* ignore */
+  }
+}
+
+function markDenied(denied) {
+  geo.denied = denied
+  try {
+    localStorage.setItem(GEO_DENIED_KEY, denied ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 浏览器精确定位（需要安全上下文 + 用户授权），失败返回错误码：1=拒绝 2=不可用 3=超时 */
+function browserPosition() {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve({ ok: false, code: 2 })
+    let settled = false
+    const done = (v) => {
+      if (!settled) {
+        settled = true
+        resolve(v)
+      }
+    }
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (p) => done({ ok: true, lat: p.coords.latitude, lon: p.coords.longitude }),
+        (e) => done({ ok: false, code: (e && e.code) || 2 }),
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 10 * 60 * 1000 },
+      )
+    } catch {
+      done({ ok: false, code: 2 })
+    }
+  })
+}
+
+let locatePromise = null
+
+/**
+ * 获取当前位置：浏览器定位（经纬度 → 后端反查城市）→ 被拒/不可用时退回服务端按 IP 估算城市。
+ * force=true 用于点击定位胶囊时强制重新获取（忽略缓存与历史拒绝）。
+ */
+export async function locate(force = false) {
+  const hasPlace = geo.lat != null || geo.label || geo.city
+  const fresh = hasPlace && Date.now() - geo.ts < GEO_FRESH_MS
+  if (!force && fresh && (geo.source === 'gps' || geo.denied || geo.tried)) return geo
+  if (locatePromise) return locatePromise
+  locatePromise = (async () => {
+    try {
+      // 1) 浏览器定位
+      if (force || (!geo.denied && !geo.tried)) {
+        geo.tried = true
+        geo.status = 'requesting'
+        const pos = await browserPosition()
+        if (pos.ok) {
+          let info = null
+          try {
+            info = await api(`/geo/reverse?lat=${pos.lat}&lon=${pos.lon}`)
+          } catch {
+            /* 反查失败仍保留坐标，由消息接口再解析 */
+          }
+          Object.assign(geo, {
+            status: 'ok',
+            lat: pos.lat,
+            lon: pos.lon,
+            label: info?.label || '',
+            city: info?.city || '',
+            source: 'gps',
+            ts: Date.now(),
+          })
+          markDenied(false)
+          saveGeoCache()
+          return geo
+        }
+        if (pos.code === 1) markDenied(true)
+      }
+      // 2) 兜底：服务端按 IP 估算（城市级，可能没有经纬度）
+      try {
+        const info = await api('/geo/ip')
+        if (info && info.resolved !== false && (info.city || info.label)) {
+          Object.assign(geo, {
+            status: 'ip',
+            lat: info.lat ?? null,
+            lon: info.lon ?? null,
+            label: info.label || info.city,
+            city: info.city || '',
+            source: 'ip',
+            ts: Date.now(),
+          })
+          saveGeoCache()
+          return geo
+        }
+      } catch {
+        /* ignore */
+      }
+      if (!hasPlace) geo.status = 'none'
+      return geo
+    } finally {
+      locatePromise = null
+    }
+  })()
+  return locatePromise
+}
+
 /* ---------------- 基础设施 ---------------- */
 
 let es = null
@@ -452,7 +608,7 @@ export async function sendMessage(rawText) {
   }
   state.mobileTab = 'chat'
   state.thinking = true
-  state.thinkStage = 'routing'
+  state.thinkStage = 'locating'
   try {
     if (!state.project?.id) {
       const proj = await api('/projects', { method: 'POST', body: { name: deriveName(text) } })
@@ -460,8 +616,30 @@ export async function sendMessage(rawText) {
       persistProject(proj.id)
       openStream(proj.id)
     }
+    // 附带当前位置（浏览器定位优先，失败退回 IP 城市估算）；拿不到位置也不阻塞发送
+    let g = null
+    try {
+      g = await locate()
+    } catch {
+      /* ignore */
+    }
+    state.thinkStage = 'routing'
+    state.thinking = true
+    const body = { content: text }
+    if (g && g.source === 'gps' && g.lat != null && g.lon != null) {
+      body.location = { lat: g.lat, lon: g.lon, source: 'gps' }
+    } else if (g && (g.label || g.city)) {
+      body.location = {
+        source: 'ip',
+        label: g.label || g.city,
+        city: g.city || undefined,
+        ...(g.lat != null && g.lon != null ? { lat: g.lat, lon: g.lon } : {}),
+      }
+    } else if (g && g.lat != null && g.lon != null) {
+      body.location = { lat: g.lat, lon: g.lon, source: 'gps' }
+    }
     // 后端先落库并做意图识别：run.created / message.created(assistant) / message.failed 经 SSE 回来再更新视图
-    await api(`/projects/${state.project.id}/messages`, { method: 'POST', body: { content: text } })
+    await api(`/projects/${state.project.id}/messages`, { method: 'POST', body })
   } catch (err) {
     state.thinking = false
     state.thinkStage = ''
