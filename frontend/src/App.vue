@@ -12,6 +12,7 @@ import {
   fitLayout,
   persistLayout,
 } from './store'
+import { startColumnDrag } from './drag'
 import TopBar from './components/TopBar.vue'
 import WelcomeView from './components/WelcomeView.vue'
 import ChatPanel from './components/ChatPanel.vue'
@@ -25,42 +26,24 @@ onMounted(() => {
 
 /* 拖动对话列右缘调整宽度（双击恢复默认） */
 function startChatDrag(e) {
-  if (e.button !== undefined && e.button !== 0) return
-  e.preventDefault()
   const startX = e.clientX
   const startW = state.chatWidth
-  document.body.classList.add('col-resizing')
-  const move = (ev) => setChatWidth(startW + ev.clientX - startX, false)
-  const stop = () => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', stop)
-    window.removeEventListener('pointercancel', stop)
-    document.body.classList.remove('col-resizing')
-    persistLayout()
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', stop)
-  window.addEventListener('pointercancel', stop)
+  startColumnDrag(
+    e,
+    (ev) => setChatWidth(startW + ev.clientX - startX, false),
+    persistLayout,
+  )
 }
 
 /* 拖动右侧抽屉左缘调整宽度（双击恢复默认） */
 function startDrawerDrag(e) {
-  if (e.button !== undefined && e.button !== 0) return
-  e.preventDefault()
   const startX = e.clientX
   const startW = state.drawerWidth
-  document.body.classList.add('col-resizing')
-  const move = (ev) => setDrawerWidth(startW - (ev.clientX - startX), false)
-  const stop = () => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', stop)
-    window.removeEventListener('pointercancel', stop)
-    document.body.classList.remove('col-resizing')
-    persistLayout()
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', stop)
-  window.addEventListener('pointercancel', stop)
+  startColumnDrag(
+    e,
+    (ev) => setDrawerWidth(startW - (ev.clientX - startX), false),
+    persistLayout,
+  )
 }
 </script>
 
@@ -166,6 +149,8 @@ function startDrawerDrag(e) {
 .resizer-chat { left: var(--chat-w, 392px); transform: translateX(-50%); }
 
 :global(body.col-resizing), :global(body.col-resizing *) { cursor: col-resize !important; user-select: none !important; }
+/* 拖动列宽时屏蔽 iframe / 抽屉的指针事件，避免鼠标滑进 iframe 后事件丢失导致松手还在拖 */
+:global(body.col-resizing iframe), :global(body.col-resizing .drawer-mask) { pointer-events: none !important; }
 
 /* ---- 右侧抽屉（代码 / 版本） ---- */
 .drawer {

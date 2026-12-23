@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { state, newProject, openProject, deleteProject, toggleSidebar, setSideWidth, resetSideWidth, persistLayout } from '../store'
+import { startColumnDrag } from '../drag'
 
 const statusText = computed(() => (state.running ? '生成中' : state.versions.length ? '已就绪' : '空闲'))
 const statusClass = computed(() => (state.running ? 'accent' : state.versions.length ? 'green' : ''))
@@ -49,22 +50,13 @@ function onDelete(h) {
 /* ---------------- 侧栏宽度拖拽（双击恢复默认） ---------------- */
 
 function startSideDrag(e) {
-  if (e.button !== undefined && e.button !== 0) return
-  e.preventDefault()
   const startX = e.clientX
   const startW = state.sideWidth
-  document.body.classList.add('col-resizing')
-  const move = (ev) => setSideWidth(startW + ev.clientX - startX, false)
-  const stop = () => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', stop)
-    window.removeEventListener('pointercancel', stop)
-    document.body.classList.remove('col-resizing')
-    persistLayout()
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', stop)
-  window.addEventListener('pointercancel', stop)
+  startColumnDrag(
+    e,
+    (ev) => setSideWidth(startW + ev.clientX - startX, false),
+    persistLayout,
+  )
 }
 </script>
 
