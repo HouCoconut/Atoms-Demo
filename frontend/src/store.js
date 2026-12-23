@@ -5,7 +5,7 @@
  * - EventSource 订阅 /api/projects/{id}/stream，事件到达即更新助手回复 / Working Process / Plan 卡片 / 版本
  * - 预览 iframe 指向 /preview/{project}/{version}/index.html，页面 onerror 经 postMessage 上报 → POST /runtime-errors 触发真实修复
  */
-import { reactive, computed } from 'vue'
+import { reactive, computed, watch } from 'vue'
 
 export const PRESETS = [
   {
@@ -60,6 +60,9 @@ export const state = reactive({
   booted: false,
   error: '',
   history: [], // 历史会话列表：[{id, name, createdAt, updatedAt, versions, firstMessage}]
+  queue: [], // 消息队列：[{id, text}] —— 忙碌时按 Return 排队，当前轮次结束后自动接着发
+  queuePaused: false, // 暂停自动处理队列（P 键 / 面板按钮）
+  queueCollapsed: false, // 队列面板折叠状态
 })
 
 export const activeVersion = computed(
@@ -245,8 +248,101 @@ export async function confirmLocation(card, payload) {
     }
   } finally {
     card.busy = false
+    setTimeout(dispatchQueue, 0) // 跳过位置卡片后若队列里还有消息，继续自动发送
   }
 }
+
+/* ---------------- 消息队列 ---------------- */
+// 智能体忙碌时输入框仍可打字：Return 不打断当前任务，而是把这条指令排进输入框上方的「队列」面板，
+// 当前轮次结束（busy 变回 false）后按顺序自动发出。支持暂停 / 继续（P）、编辑、移除、拖动排序、清空。
+
+let queueSeq = 0
+
+/** 有待确认的位置卡片时先不自动发队列消息（否则新消息会让卡片过期） */
+function hasPendingLocation() {
+  return state.items.some((i) => i.kind === 'location' && i.status === 'pending')
+}
+
+export function enqueueMessage(rawText) {
+  const text = (rawText || '').trim()
+  if (!text) return null
+  const wasEmpty = state.queue.length === 0
+  const item = { id: `q${++queueSeq}`, text }
+  state.queue.push(item)
+  if (wasEmpty) state.queueCollapsed = false // 第一条进入时自动展开面板
+  return item
+}
+
+export function editQueueItem(id, rawText) {
+  const text = (rawText || '').trim()
+  const item = state.queue.find((q) => q.id === id)
+  if (!item || !text) return false
+  item.text = text
+  return true
+}
+
+export function removeQueueItem(id) {
+  state.queue = state.queue.filter((q) => q.id !== id)
+}
+
+export function clearQueue() {
+  state.queue = []
+  state.queuePaused = false
+}
+
+/** 拖动排序：把 fromId 移到 toId 的位置 */
+export function reorderQueue(fromId, toId) {
+  const from = state.queue.findIndex((q) => q.id === fromId)
+  const to = state.queue.findIndex((q) => q.id === toId)
+  if (from < 0 || to < 0 || from === to) return
+  const [moved] = state.queue.splice(from, 1)
+  state.queue.splice(to, 0, moved)
+}
+
+export function toggleQueuePause() {
+  if (!state.queue.length) return
+  state.queuePaused = !state.queuePaused
+  if (!state.queuePaused) dispatchQueue()
+}
+
+/** 立即发送某一条队列消息（仅空闲时可用；忙碌时由轮次结束自动发送） */
+export async function sendQueueItemNow(id) {
+  const idx = state.queue.findIndex((q) => q.id === id)
+  if (idx < 0 || busy.value) return
+  const [item] = state.queue.splice(idx, 1)
+  const ok = await sendMessage(item.text)
+  if (!ok) {
+    state.queue.splice(Math.min(idx, state.queue.length), 0, item)
+    state.queuePaused = true
+  }
+}
+
+let dispatching = false
+
+async function dispatchQueue() {
+  if (dispatching || !state.queue.length) return
+  if (state.queuePaused || busy.value || hasPendingLocation()) return
+  dispatching = true
+  const item = state.queue.shift()
+  let ok = false
+  try {
+    ok = await sendMessage(item.text)
+  } finally {
+    dispatching = false
+    if (!ok) {
+      state.queue.unshift(item)
+      state.queuePaused = true
+      if (!state.error) state.error = '队列消息发送失败，已暂停自动发送'
+    } else if (!busy.value && state.queue.length && !state.queuePaused && !hasPendingLocation()) {
+      setTimeout(dispatchQueue, 0)
+    }
+  }
+}
+
+// 当前轮次结束（回复到达 / run 终态 / 停止）后自动接着发下一条
+watch(busy, (b) => {
+  if (!b) dispatchQueue()
+})
 
 /* ---------------- 基础设施 ---------------- */
 
@@ -700,6 +796,8 @@ async function loadProject(pid) {
   state.view = 'workspace'
   state.thinking = false
   state.thinkStage = ''
+  state.queue = []
+  state.queuePaused = false
   refreshRunning()
   openStream(pid)
 }
@@ -718,11 +816,13 @@ export function newProject() {
   state.mobileTab = 'chat'
   state.drawer = null
   state.error = ''
+  state.queue = []
+  state.queuePaused = false
 }
 
 export async function sendMessage(rawText) {
   const text = (rawText || '').trim()
-  if (!text || state.running || state.thinking) return
+  if (!text || state.running || state.thinking) return false
   state.error = ''
   if (state.view === 'welcome') {
     state.view = 'workspace'
@@ -752,6 +852,7 @@ export async function sendMessage(rawText) {
     }
     // 后端先落库并做意图识别：run.created / message.created(assistant/位置卡片) / message.failed 经 SSE 回来再更新视图
     await api(`/projects/${state.project.id}/messages`, { method: 'POST', body })
+    return true
   } catch (err) {
     state.thinking = false
     state.thinkStage = ''
@@ -760,6 +861,7 @@ export async function sendMessage(rawText) {
       state.view = 'welcome'
       state.project = null
     }
+    return false
   }
 }
 
@@ -851,9 +953,15 @@ if (typeof window !== 'undefined') {
     if (!d || d.source !== 'atoms-preview' || d.type !== 'runtime-error') return
     reportFromPreview(d.payload)
   })
-  // Esc 关闭右侧代码/版本抽屉
+  // Esc 关闭右侧代码/版本抽屉；P 暂停 / 继续处理队列（输入框内打字时不触发）
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.drawer) closeDrawer()
+    if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const t = e.target
+      const tag = t && t.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (t && t.isContentEditable)) return
+      if (state.queue.length) toggleQueuePause()
+    }
   })
 }
 

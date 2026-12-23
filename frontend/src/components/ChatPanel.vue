@@ -1,12 +1,15 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { state, busy, sendMessage, stopRun } from '../store'
+import { state, busy, sendMessage, stopRun, enqueueMessage, removeQueueItem, clearQueue, reorderQueue, toggleQueuePause, sendQueueItemNow, editQueueItem } from '../store'
 import RunCard from './RunCard.vue'
 import LocationCard from './LocationCard.vue'
 
 const draft = ref('')
 const scroller = ref(null)
 const input = ref(null)
+const editingId = ref('')
+const editText = ref('')
+const dragId = ref('')
 
 const hasVersions = computed(() => state.versions.length > 0)
 
@@ -71,10 +74,74 @@ const runningLabel = computed(() => {
 
 function submit() {
   const t = draft.value.trim()
-  if (!t || busy.value) return
+  if (!t) return
+  if (busy.value) enqueueMessage(t) // 忙碌时不打断当前任务，按 Return 进入队列
+  else sendMessage(t)
   draft.value = ''
-  sendMessage(t)
   if (input.value) input.value.style.height = 'auto'
+}
+
+/* ---------------- 队列面板 ---------------- */
+
+function startEdit(q) {
+  editingId.value = q.id
+  editText.value = q.text
+  nextTick(() => {
+    const el = document.querySelector('.q-edit')
+    if (el) {
+      el.focus()
+      el.select()
+    }
+  })
+}
+
+function commitEdit(q) {
+  if (editingId.value !== q.id) return
+  if (!editText.value.trim()) return
+  editQueueItem(q.id, editText.value)
+  editingId.value = ''
+}
+
+function cancelEdit() {
+  editingId.value = ''
+}
+
+function onDragStart(e, q) {
+  dragId.value = q.id
+  try {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', q.id)
+  } catch {
+    /* ignore */
+  }
+}
+
+function onDragOver(e) {
+  if (!dragId.value) return
+  e.preventDefault()
+  try {
+    e.dataTransfer.dropEffect = 'move'
+  } catch {
+    /* ignore */
+  }
+}
+
+function onDrop(e, q) {
+  e.preventDefault()
+  let from = dragId.value
+  if (!from) {
+    try {
+      from = e.dataTransfer.getData('text/plain')
+    } catch {
+      from = ''
+    }
+  }
+  if (from && from !== q.id) reorderQueue(from, q.id)
+  dragId.value = ''
+}
+
+function onDragEnd() {
+  dragId.value = ''
 }
 
 function useSuggestion() {
@@ -174,12 +241,72 @@ watch(
         <svg class="sg-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
       </button>
 
+      <div v-if="state.queue.length" class="queue-panel" :class="{ paused: state.queuePaused }">
+        <div class="q-head">
+          <button
+            class="q-collapse"
+            type="button"
+            :aria-expanded="!state.queueCollapsed"
+            :title="state.queueCollapsed ? '展开队列' : '折叠队列'"
+            @click="state.queueCollapsed = !state.queueCollapsed"
+          >
+            <svg class="q-chev" :class="{ open: !state.queueCollapsed }" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5L6 8l3.5-3.5" /></svg>
+            <span class="q-title">队列</span>
+            <span class="q-count">{{ state.queue.length }}</span>
+          </button>
+          <span class="q-note">{{ state.queuePaused ? '队列已暂停 · 按 P 继续' : '按 Return 排队…' }}</span>
+          <div class="q-actions">
+            <button class="q-act" type="button" :title="state.queuePaused ? '继续处理队列（P）' : '暂停处理队列（P）'" @click="toggleQueuePause">{{ state.queuePaused ? '继续' : '暂停' }}</button>
+            <button class="q-act" type="button" title="清空队列" @click="clearQueue">清空</button>
+          </div>
+        </div>
+        <ul v-if="!state.queueCollapsed" class="q-list">
+          <li
+            v-for="q in state.queue"
+            :key="q.id"
+            class="q-item"
+            :class="{ paused: state.queuePaused, drag: dragId === q.id }"
+            draggable="true"
+            @dragstart="onDragStart($event, q)"
+            @dragover="onDragOver"
+            @drop="onDrop($event, q)"
+            @dragend="onDragEnd"
+          >
+            <span class="q-grip" aria-hidden="true">⋮⋮</span>
+            <template v-if="editingId === q.id">
+              <input
+                v-model="editText"
+                class="q-edit"
+                aria-label="编辑排队消息"
+                @keydown.enter.prevent="commitEdit(q)"
+                @keydown.esc.prevent="cancelEdit"
+              />
+              <button class="q-act" type="button" @click="commitEdit(q)">保存</button>
+              <button class="q-act" type="button" @click="cancelEdit">取消</button>
+            </template>
+            <template v-else>
+              <span class="q-text" :title="q.text">{{ q.text }}</span>
+              <button
+                class="q-act"
+                type="button"
+                :disabled="busy"
+                :title="busy ? '当前任务结束后会自动发送' : '立即发送这条消息'"
+                @click="sendQueueItemNow(q.id)"
+              >发送</button>
+              <button class="q-act" type="button" @click="startEdit(q)">编辑</button>
+              <button class="q-act danger" type="button" @click="removeQueueItem(q.id)">移除</button>
+            </template>
+          </li>
+        </ul>
+        <div v-if="!state.queueCollapsed" class="q-foot">{{ state.queuePaused ? '已暂停，点击「继续」或按 P 恢复自动发送' : '(Message is queued, press P to pause)' }}</div>
+      </div>
+
       <div class="composer" :class="{ busy: busy }">
         <textarea
           ref="input"
           v-model="draft"
           rows="1"
-          placeholder="描述你想修改的地方，或直接提问…"
+          :placeholder="busy ? '按 Return 排队…' : '描述你想修改的地方，或直接提问…'"
           @keydown="onKey"
           @input="autoGrow"
         ></textarea>
@@ -188,8 +315,15 @@ watch(
             <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
             停止
           </button>
-          <button v-else class="send-btn" :disabled="!draft.trim() || busy" title="发送" @click="submit">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V4m0 0L4.2 7.8M8 4l3.8 3.8"/></svg>
+          <button
+            class="send-btn"
+            :class="{ queue: busy }"
+            :disabled="!draft.trim()"
+            :title="busy ? '加入队列（Return）' : '发送'"
+            @click="submit"
+          >
+            <svg v-if="!busy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V4m0 0L4.2 7.8M8 4l3.8 3.8"/></svg>
+            <svg v-else viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M3 8h6M3 12h4M11.5 9.5l2 2-2 2"/></svg>
           </button>
         </div>
       </div>
@@ -283,6 +417,48 @@ watch(
 .composer { background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-md); padding: 8px 10px 7px; transition: 0.15s; }
 .composer:focus-within { border-color: rgba(157, 140, 255, 0.5); box-shadow: 0 0 0 3px rgba(124, 108, 246, 0.1); }
 .composer.busy { opacity: 0.92; }
+
+/* 消息队列面板（忙碌时按 Return 排队，当前任务结束后自动发送） */
+.queue-panel { margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.queue-panel.paused { border-color: rgba(251, 191, 36, 0.35); }
+.q-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 4px; }
+.q-collapse {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 2px 5px 2px 3px;
+  border: none; border-radius: 6px; background: transparent; color: var(--sub); font-size: 11.5px; line-height: 1.5; transition: 0.14s;
+}
+.q-collapse:hover { background: #1a1e2b; color: var(--text); }
+.q-chev { width: 11px; height: 11px; flex: none; transform: rotate(-90deg); transition: transform 0.16s ease; }
+.q-chev.open { transform: rotate(0deg); }
+.q-title { color: var(--text); }
+.q-count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: #1a1e2b; color: #9d8cff; font-size: 10px; line-height: 15px; text-align: center; }
+.q-note { flex: 1; min-width: 0; color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-panel.paused .q-note { color: #f4c553; }
+.q-actions { display: flex; gap: 2px; flex: none; }
+.q-act {
+  border: none; background: transparent; color: var(--sub); font-size: 11px; line-height: 1.5;
+  padding: 2px 6px; border-radius: 6px; transition: 0.14s; white-space: nowrap;
+}
+.q-act:hover:not(:disabled) { background: #1a1e2b; color: var(--text); }
+.q-act:disabled { opacity: 0.38; cursor: not-allowed; }
+.q-act.danger:hover:not(:disabled) { color: #ffb4b4; background: var(--red-soft); }
+.q-list { list-style: none; margin: 0; padding: 0 6px 4px; display: flex; flex-direction: column; gap: 3px; max-height: 156px; overflow-y: auto; }
+.q-item {
+  display: flex; align-items: center; gap: 4px; padding: 3px 3px 3px 2px;
+  border-radius: 7px; background: #171a24; border: 1px solid transparent; transition: border-color 0.14s, opacity 0.14s;
+  animation: fadeUp 0.18s ease both;
+}
+.q-item:hover { border-color: var(--line); }
+.q-item.paused { opacity: 0.72; }
+.q-item.drag { opacity: 0.4; }
+.q-grip { flex: none; color: #4d5568; font-size: 10px; line-height: 1; letter-spacing: -1px; padding: 0 2px; cursor: grab; user-select: none; }
+.q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12px; }
+.q-edit {
+  flex: 1; min-width: 0; background: #0f1117; border: 1px solid rgba(157, 140, 255, 0.45);
+  border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.5; padding: 2px 6px; outline: none;
+}
+.q-foot { padding: 0 9px 6px; color: var(--dim); font-size: 10.5px; line-height: 1.5; }
+.send-btn.queue { background: var(--panel-3); color: #c9c1ff; }
+.send-btn.queue:hover:not(:disabled) { background: #232838; filter: none; }
 textarea {
   width: 100%; resize: none; border: none; outline: none; background: transparent;
   color: var(--text); font-size: 13px; line-height: 1.55; padding: 2px; max-height: 120px;
