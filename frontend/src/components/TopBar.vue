@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, newProject, openProject, deleteProject } from '../store'
+import { state, newProject, openProject, deleteProject, toggleSidebar, setSideWidth, resetSideWidth, persistLayout } from '../store'
 
 const totalTokens = computed(() =>
   state.items.filter((i) => i.kind === 'run').reduce((s, r) => s + (r.tokens || 0), 0),
@@ -50,14 +50,40 @@ function onDelete(h) {
   clearTimeout(armedTimer)
   deleteProject(h.id)
 }
+/* ---------------- 侧栏宽度拖拽（双击恢复默认） ---------------- */
+
+function startSideDrag(e) {
+  if (e.button !== undefined && e.button !== 0) return
+  e.preventDefault()
+  const startX = e.clientX
+  const startW = state.sideWidth
+  document.body.classList.add('col-resizing')
+  const move = (ev) => setSideWidth(startW + ev.clientX - startX, false)
+  const stop = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', stop)
+    window.removeEventListener('pointercancel', stop)
+    document.body.classList.remove('col-resizing')
+    persistLayout()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', stop)
+  window.addEventListener('pointercancel', stop)
+}
 </script>
 
 <template>
-  <aside class="sidebar">
-    <button class="brand" title="回到首页" @click="newProject">
-      <span class="mark"><i></i></span>
-      <span class="brand-name">Atoms</span>
-    </button>
+  <aside class="side" :style="{ '--side-w': state.sideWidth + 'px' }">
+    <div class="sidebar">
+    <div class="side-head">
+      <button class="brand" title="回到首页" @click="newProject">
+        <span class="mark"><i></i></span>
+        <span class="brand-name">Atoms</span>
+      </button>
+      <button class="side-toggle" type="button" title="折叠侧栏" aria-label="折叠侧栏" @click="toggleSidebar()">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12v9H2zM6 3.5v9M10.6 6.4L8.9 8l1.7 1.6" /></svg>
+      </button>
+    </div>
 
     <template v-if="state.view === 'workspace'">
       <div class="divider"></div>
@@ -123,18 +149,45 @@ function onDelete(h) {
         <span class="t-label">tokens</span><span class="t-num">{{ fmt(totalTokens) }}</span>
       </span>
     </template>
+    </div>
+    <div
+      class="side-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整侧栏宽度"
+      title="拖动调整侧栏宽度（双击恢复默认）"
+      @pointerdown="startSideDrag"
+      @dblclick="resetSideWidth"
+    ></div>
   </aside>
 </template>
 
 <style scoped>
+.side {
+  position: relative; flex: none; width: var(--side-w, 196px); min-height: 0; display: flex;
+}
 .sidebar {
-  width: 196px; flex: none; min-height: 0; overflow: hidden;
+  flex: 1; min-width: 0; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column; gap: 10px;
   padding: 14px 12px 16px;
   background: #0e1016;
 }
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.side-toggle {
+  flex: none; width: 22px; height: 22px; display: grid; place-items: center; padding: 0;
+  border: none; border-radius: 6px; background: transparent; color: var(--dim); transition: 0.14s;
+}
+.side-toggle:hover { background: #1a1e2b; color: var(--text); }
+.side-toggle svg { width: 14px; height: 14px; }
+/* 侧栏右缘拖拽条 */
+.side-resizer { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 10; width: 8px; cursor: col-resize; touch-action: none; }
+.side-resizer::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px;
+  transform: translateX(-50%); background: transparent; transition: background 0.15s, width 0.15s;
+}
+.side-resizer:hover::after, .side-resizer:active::after { background: rgba(157, 140, 255, 0.6); width: 2px; }
 .brand {
-  display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0;
   background: none; border: none; color: var(--text); padding: 2px 4px;
 }
 .mark {
@@ -196,7 +249,10 @@ function onDelete(h) {
 .spinning { animation: spin 1s linear infinite; width: 8px; height: 8px; border: 1.5px solid currentColor; border-top-color: transparent; background: transparent; }
 
 @media (max-width: 1080px) {
-  .sidebar { width: 56px; padding: 14px 10px 12px; align-items: center; }
+  .side { width: 56px; }
+  .sidebar { padding: 14px 10px 12px; align-items: center; }
+  .side-head { justify-content: center; }
+  .side-toggle, .side-resizer { display: none; }
   .brand { align-self: center; padding: 0; }
   .brand-name, .section-label, .proj, .st-text, .tokens, .sidebar .btn .label, .hist { display: none; }
   .divider { margin: 2px 0; width: 100%; }

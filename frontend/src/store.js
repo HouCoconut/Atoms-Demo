@@ -45,6 +45,45 @@ const PHASE = {
   declined: 'declined',
 }
 
+/* ---------------- 面板布局（侧栏宽度 / 对话列宽度 / 侧栏折叠，记在 localStorage） ---------------- */
+
+const LAYOUT_KEY = 'atoms.layout'
+const SIDE_DEFAULT = 196
+const SIDE_MIN = 168
+const SIDE_MAX = 340
+const CHAT_DEFAULT_WIDE = 392
+const CHAT_DEFAULT_NARROW = 360
+const CHAT_MIN = 300
+const CHAT_MAX = 760
+const PREVIEW_MIN = 320 // 预览区至少保留的宽度
+const RESTORE_W = 36 // 侧栏折叠后左侧恢复条的宽度
+
+function readLayout() {
+  try {
+    return JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null') || {}
+  } catch {
+    return {}
+  }
+}
+
+function saveLayout() {
+  try {
+    localStorage.setItem(
+      LAYOUT_KEY,
+      JSON.stringify({ sideW: state.sideWidth, chatW: state.chatWidth, sideHidden: state.sideHidden }),
+    )
+  } catch {
+    /* ignore */
+  }
+}
+
+const _layout = readLayout()
+/** 默认值：窄屏（≤1240）对话列默认 360，宽屏 392 */
+export const LAYOUT_DEFAULT = {
+  sideW: SIDE_DEFAULT,
+  chatW: typeof window !== 'undefined' && window.innerWidth <= 1240 ? CHAT_DEFAULT_NARROW : CHAT_DEFAULT_WIDE,
+}
+
 export const state = reactive({
   view: 'welcome',
   project: null,
@@ -56,6 +95,9 @@ export const state = reactive({
   thinkStage: '', // routing | planning | chat | search | clarify
   mobileTab: 'chat',
   drawer: null, // 右侧抽屉：null | 'code'（代码）| 'versions'（版本）
+  sideWidth: Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, Number(_layout.sideW) || SIDE_DEFAULT))),
+  chatWidth: Math.round(Math.min(CHAT_MAX, Math.max(CHAT_MIN, Number(_layout.chatW) || LAYOUT_DEFAULT.chatW))),
+  sideHidden: !!_layout.sideHidden,
   connected: false,
   booted: false,
   error: '',
@@ -70,6 +112,63 @@ export const activeVersion = computed(
 )
 
 export const busy = computed(() => state.running || state.thinking)
+
+/* ---------------- 布局：拖拽调宽 / 折叠侧栏 ---------------- */
+
+export function clampSideWidth(w) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const max = Math.max(SIDE_MIN, Math.min(SIDE_MAX, vw - 520))
+  return Math.round(Math.min(max, Math.max(SIDE_MIN, w)))
+}
+
+export function clampChatWidth(w) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const side = state.sideHidden ? RESTORE_W : state.sideWidth
+  const max = Math.max(CHAT_MIN, Math.min(CHAT_MAX, vw - side - PREVIEW_MIN))
+  return Math.round(Math.min(max, Math.max(CHAT_MIN, w)))
+}
+
+/** persist=false 用于拖拽过程中（松手时统一 persistLayout） */
+let sidePref = state.sideWidth // 用户最近一次设定的宽度（窗口临时变窄时只夹显示值，不丢设定）
+let chatPref = state.chatWidth
+
+export function setSideWidth(w, persist = true) {
+  sidePref = w
+  state.sideWidth = clampSideWidth(w)
+  state.chatWidth = clampChatWidth(chatPref ?? state.chatWidth) // 侧栏变宽时预览区至少留 PREVIEW_MIN
+  if (persist) saveLayout()
+}
+
+export function setChatWidth(w, persist = true) {
+  chatPref = w
+  state.chatWidth = clampChatWidth(w)
+  if (persist) saveLayout()
+}
+
+export function resetSideWidth() {
+  setSideWidth(SIDE_DEFAULT)
+}
+
+export function resetChatWidth() {
+  setChatWidth(LAYOUT_DEFAULT.chatW)
+}
+
+export function persistLayout() {
+  saveLayout()
+}
+
+/** 折叠 / 展开最左侧侧栏（隐藏后左侧留一条 36px 恢复条） */
+export function toggleSidebar(force) {
+  state.sideHidden = typeof force === 'boolean' ? force : !state.sideHidden
+  state.chatWidth = clampChatWidth(chatPref ?? state.chatWidth)
+  saveLayout()
+}
+
+/** 窗口尺寸变化后把两列宽度重新夹回合法范围（保留用户设定，窗口恢复后回到原宽度） */
+export function fitLayout() {
+  state.sideWidth = clampSideWidth(sidePref ?? state.sideWidth)
+  state.chatWidth = clampChatWidth(chatPref ?? state.chatWidth)
+}
 
 /* ---------------- 右侧抽屉：代码 / 版本（按需滑出，默认关闭） ---------------- */
 
@@ -953,6 +1052,7 @@ if (typeof window !== 'undefined') {
     if (!d || d.source !== 'atoms-preview' || d.type !== 'runtime-error') return
     reportFromPreview(d.payload)
   })
+  window.addEventListener('resize', () => fitLayout())
   // Esc 关闭右侧代码/版本抽屉；P 暂停 / 继续处理队列（输入框内打字时不触发）
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.drawer) closeDrawer()
