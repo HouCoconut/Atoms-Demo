@@ -3,9 +3,6 @@ import { computed, ref } from 'vue'
 import { state, newProject, openProject, deleteProject, toggleSidebar, setSideWidth, resetSideWidth, persistLayout } from '../store'
 import { startColumnDrag } from '../drag'
 
-const statusText = computed(() => (state.running ? '生成中' : state.versions.length ? '已就绪' : '空闲'))
-const statusClass = computed(() => (state.running ? 'accent' : state.versions.length ? 'green' : ''))
-
 /* ---------------- 历史会话列表 ---------------- */
 
 const activeId = computed(() => (state.view === 'workspace' ? state.project?.id : null))
@@ -82,15 +79,6 @@ function startSideDrag(e) {
         </span>
         <span class="label">新建对话</span>
       </button>
-
-      <div class="proj-block">
-        <span class="section-label">当前会话</span>
-        <span class="proj" :title="state.project?.name">{{ state.project?.name }}</span>
-        <span class="pill status" :class="statusClass">
-          <span class="dot" :class="{ spinning: state.running }"></span>
-          <span class="st-text">{{ statusText }}</span>
-        </span>
-      </div>
     </template>
 
     <div class="divider"></div>
@@ -200,13 +188,7 @@ function startSideDrag(e) {
 .new-chat:hover .nc-plus { background: rgba(124, 108, 246, 0.3); color: #d6ceff; }
 .nc-plus svg { width: 10px; height: 10px; }
 
-.proj-block { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 0 4px; }
 .section-label { font-size: 10.5px; color: var(--dim); letter-spacing: 0.04em; white-space: nowrap; }
-.proj {
-  font-size: 13px; font-weight: 500; color: var(--text); line-height: 1.45; word-break: break-word;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.pill.status { align-self: flex-start; }
 
 /* ---- 历史会话（可折叠） ---- */
 .hist { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 3px; margin: 0 -4px; }
@@ -242,18 +224,14 @@ function startSideDrag(e) {
 }
 .hist-empty { margin: 4px 8px; font-size: 11px; color: var(--dim); }
 
-.spinning { animation: spin 1s linear infinite; width: 8px; height: 8px; border: 1.5px solid currentColor; border-top-color: transparent; background: transparent; }
-
 @media (max-width: 1080px) {
   .side { width: 56px; }
   .sidebar { padding: 14px 10px 12px; align-items: center; }
   .side-head { justify-content: center; }
   .side-toggle, .side-resizer { display: none; }
   .brand { align-self: center; padding: 0; }
-  .brand-name, .section-label, .proj, .st-text, .new-chat .label, .hist { display: none; }
+  .brand-name, .section-label, .new-chat .label, .hist { display: none; }
   .divider { margin: 2px 0; width: 100%; }
-  .proj-block { align-items: center; padding: 0; }
-  .pill.status { padding: 5px 6px; }
   .new-chat { width: 34px; height: 32px; margin: 0; padding: 0; justify-content: center; }
 }
 </style>
