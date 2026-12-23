@@ -334,11 +334,19 @@ watch(
           @input="autoGrow"
         ></textarea>
         <div class="composer-row">
-          <button v-if="state.running" class="btn sm danger stop" @click="stopRun">
-            <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
-            停止
+          <!-- 发送 / 队列 / 停止合并为一个按钮：忙碌且输入框为空时显示「停止」，否则显示「发送（空闲）/ 加入队列（忙碌）」 -->
+          <button
+            v-if="busy && !draft.trim()"
+            class="send-btn stop"
+            type="button"
+            title="停止生成"
+            aria-label="停止生成"
+            @click="stopRun"
+          >
+            <svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.8" /></svg>
           </button>
           <button
+            v-else
             class="send-btn"
             :class="{ queue: busy }"
             :disabled="!draft.trim()"
@@ -496,7 +504,6 @@ textarea {
 }
 textarea::placeholder { color: #5b6376; }
 .composer-row { display: flex; align-items: center; justify-content: flex-end; margin-top: 4px; }
-.composer-row .stop { margin-right: auto; }
 .send-btn {
   width: 30px; height: 30px; border-radius: 9px; border: none; display: grid; place-items: center;
   background: linear-gradient(180deg, #a99bff, #8b78ff); color: #0b0c10; transition: 0.15s;
@@ -504,5 +511,6 @@ textarea::placeholder { color: #5b6376; }
 .send-btn svg { width: 15px; height: 15px; }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
 .send-btn:disabled { background: var(--panel-3); color: #4d5568; cursor: not-allowed; }
-.stop { height: 28px; }
+.send-btn.stop { background: var(--red-soft); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.38); }
+.send-btn.stop:hover { filter: brightness(1.12); background: rgba(248, 113, 113, 0.2); }
 </style>
