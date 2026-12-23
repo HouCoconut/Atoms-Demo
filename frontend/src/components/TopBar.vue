@@ -66,7 +66,7 @@ function startSideDrag(e) {
         <span class="brand-name">Atoms</span>
       </button>
       <button class="side-toggle" type="button" title="折叠侧栏" aria-label="折叠侧栏" @click="toggleSidebar()">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12v9H2zM6 3.5v9M10.6 6.4L8.9 8l1.7 1.6" /></svg>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12v9H2zM6 3.5v9" /></svg>
       </button>
     </div>
 
@@ -146,11 +146,11 @@ function startSideDrag(e) {
 }
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
 .side-toggle {
-  flex: none; width: 22px; height: 22px; display: grid; place-items: center; padding: 0;
-  border: none; border-radius: 6px; background: transparent; color: var(--dim); transition: 0.14s;
+  flex: none; width: 28px; height: 28px; display: grid; place-items: center; padding: 0;
+  border: none; border-radius: 7px; background: transparent; color: var(--dim); transition: 0.14s;
 }
 .side-toggle:hover { background: #1a1e2b; color: var(--text); }
-.side-toggle svg { width: 14px; height: 14px; }
+.side-toggle svg { width: 18px; height: 18px; }
 /* 侧栏右缘拖拽条 */
 .side-resizer { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 10; width: 8px; cursor: col-resize; touch-action: none; }
 .side-resizer::after {
