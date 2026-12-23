@@ -1,23 +1,10 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, activeVersion, setActiveVersion, simulateIncident, previewSrc, openDrawer } from '../store'
+import { state, activeVersion, setActiveVersion, previewSrc, openDrawer } from '../store'
 
 const refreshKey = ref(0)
 const src = computed(() => previewSrc(activeVersion.value))
 const iframeKey = computed(() => (activeVersion.value ? activeVersion.value.id + ':' + refreshKey.value : 'none'))
-
-// 当前预览版本所属的 run 是否已用掉自动修复轮次（上限 1 轮）；用掉后按钮置灰，不再触发 409 提示
-const repairUsed = computed(() => {
-  const v = activeVersion.value
-  if (!v?.runId) return false
-  const run = state.items.find((i) => i.kind === 'run' && i.id === v.runId)
-  return (run?.repairRound || 0) >= 1
-})
-const repairTitle = computed(() =>
-  repairUsed.value
-    ? '本版本已完成 1 轮自动修复；如需继续修改，直接在对话框发消息让 Alex 改'
-    : '向当前版本上报一条模拟运行时错误，触发 Verifier 与 Alex 真实自动修复',
-)
 
 function refresh() {
   refreshKey.value++
@@ -66,10 +53,6 @@ function openNew() {
 
       <span class="flex" />
 
-      <button class="btn sm repair" :disabled="!state.versions.length || state.running || repairUsed" :title="repairTitle" @click="simulateIncident">
-        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5l1.1 2.4 2.6.3-1.9 1.8.5 2.6L8 8.3 5.7 9.6l.5-2.6L4.3 5.2l2.6-.3L8 2.5z"/><path d="M3 13.5h10"/></svg>
-        演示自修复
-      </button>
       <button class="icon-btn" title="刷新预览" @click="refresh">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.8v2.7h-2.7"/></svg>
       </button>
@@ -133,8 +116,6 @@ function openNew() {
 .drawer-btns button.on { background: var(--panel-3); color: var(--text); }
 .vb-count { font-size: 10px; font-family: var(--mono); color: #9d8cff; }
 
-.repair { flex: none; height: 28px; white-space: nowrap; color: #c9c1ff; border-color: rgba(157, 140, 255, 0.28); background: rgba(157, 140, 255, 0.08); }
-.repair:hover:not(:disabled) { background: rgba(157, 140, 255, 0.16); border-color: rgba(157, 140, 255, 0.45); }
 .toolbar .pill { flex: none; white-space: nowrap; }
 .icon-btn {
   flex: none; width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent;
@@ -174,10 +155,7 @@ iframe { flex: 1; width: 100%; border: none; background: #fff; min-height: 0; }
 @media (max-width: 1180px) {
   .ver-select { display: none; }
 }
-@media (max-width: 900px) {
-  .repair { padding: 0 8px; }
-}
 @media (max-width: 860px) {
-  .tb-title, .repair { display: none; }
+  .tb-title { display: none; }
 }
 </style>

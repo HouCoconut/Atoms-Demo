@@ -1112,20 +1112,6 @@ if (typeof window !== 'undefined') {
   })
 }
 
-/** 工具栏「演示自修复」：上报一条模拟运行时错误，走真实 Verifier → Alex 修复链路 */
-export async function simulateIncident() {
-  const v = activeVersion.value
-  if (!v || !v.runId || state.running) return
-  const run = state.items.find((i) => i.kind === 'run' && i.id === v.runId)
-  if (!run || run.phase !== 'done') return
-  await postRuntimeError(v.runId, {
-    message: "TypeError: Cannot read properties of null (reading 'addEventListener')",
-    source: 'index.html',
-    lineno: 214,
-    colno: 18,
-  })
-}
-
 /* ---------------- 版本 / 预览 / 导出 ---------------- */
 
 export function setActiveVersion(id) {
