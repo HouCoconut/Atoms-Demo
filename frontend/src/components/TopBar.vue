@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, activeVersion, newProject, openProject, deleteProject, exportActiveVersion } from '../store'
+import { state, newProject, openProject, deleteProject } from '../store'
 
 const totalTokens = computed(() =>
   state.items.filter((i) => i.kind === 'run').reduce((s, r) => s + (r.tokens || 0), 0),
@@ -8,10 +8,6 @@ const totalTokens = computed(() =>
 const statusText = computed(() => (state.running ? '生成中' : state.versions.length ? '已就绪' : '空闲'))
 const statusClass = computed(() => (state.running ? 'accent' : state.versions.length ? 'green' : ''))
 const fmt = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n))
-
-function exportActive() {
-  if (activeVersion.value) exportActiveVersion()
-}
 
 /* ---------------- 历史会话列表 ---------------- */
 
@@ -126,10 +122,6 @@ function onDelete(h) {
       <span v-if="totalTokens" class="pill mono tokens" :title="'本次会话累计 tokens：' + totalTokens">
         <span class="t-label">tokens</span><span class="t-num">{{ fmt(totalTokens) }}</span>
       </span>
-      <button class="btn" :disabled="!activeVersion" title="导出 ZIP" @click="exportActive">
-        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8m0 0L5 7m3 3 3-3M2.5 12.5v.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-.5"/></svg>
-        <span class="label">导出 ZIP</span>
-      </button>
     </template>
   </aside>
 </template>

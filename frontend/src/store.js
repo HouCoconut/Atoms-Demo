@@ -867,14 +867,3 @@ export function previewSrc(v = activeVersion.value) {
   if (!v || !state.project?.id) return ''
   return `/preview/${state.project.id}/${v.id}/index.html`
 }
-
-export function exportActiveVersion() {
-  const v = activeVersion.value
-  if (!v) return
-  const a = document.createElement('a')
-  a.href = `${API}/versions/${v.id}/download`
-  a.download = ''
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-}
