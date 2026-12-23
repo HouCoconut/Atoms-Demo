@@ -11,12 +11,14 @@ WorkingDirectory=/opt/atoms/backend
 Environment=PYTHONUNBUFFERED=1
 # 1.8G 小内存机器：限制 glibc 内存 arena，避免虚拟内存/常驻偏高
 Environment=MALLOC_ARENA_MAX=2
-ExecStart=/opt/atoms/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+ExecStart=/opt/atoms/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 --timeout-graceful-shutdown 3
 Restart=always
 RestartSec=3
 TimeoutStopSec=25
 # 用 SIGINT 优雅退出：触发 lifespan finally → 注销实例心跳、释放锁
 KillSignal=SIGINT
+# SSE 长连接会拖住 uvicorn 的默认优雅停机直到 TimeoutStopSec 超时被 SIGKILL；
+# 上面 --timeout-graceful-shutdown 3 让 uvicorn 最多等 3s 就主动断开连接并走完 lifespan finally。
 LimitNOFILE=4096
 
 [Install]

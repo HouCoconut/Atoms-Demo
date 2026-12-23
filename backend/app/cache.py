@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import socket
 import uuid
 from typing import Any
 
@@ -20,6 +22,8 @@ _INSTANCE_PREFIX = "inst_"
 _instance_id = f"{_INSTANCE_PREFIX}{uuid.uuid4().hex[:12]}"
 _HEARTBEAT_INTERVAL_S = 5.0
 _HEARTBEAT_TTL_S = 20
+_HOSTNAME = socket.gethostname()
+_PID = os.getpid()
 
 # 只有持有者才能释放自己的锁
 _UNLOCK_LUA = """
@@ -63,8 +67,17 @@ def _instance_key(iid: str) -> str:
 
 
 async def register_instance() -> None:
-    """写入 / 刷新当前进程的心跳（TTL 20s，每 5s 刷新一次）。"""
-    await client().set(_instance_key(_instance_id), "1", ex=_HEARTBEAT_TTL_S)
+    """写入 / 刷新当前进程的心跳（TTL 20s，每 5s 刷新一次）。
+
+    值里带上 host + pid：SIGTERM 超时被 SIGKILL 时 lifespan finally 不会执行，心跳 key 在 TTL 内残留，
+    启动恢复会误判「归属实例仍存活」而跳过孤儿 run。本机实例可用 pid 校验出进程已死；
+    跨机器实例无法校验 pid，仍退回信任 Redis 心跳，不破坏多实例语义。
+    """
+    await client().set(
+        _instance_key(_instance_id),
+        json.dumps({"host": _HOSTNAME, "pid": _PID}),
+        ex=_HEARTBEAT_TTL_S,
+    )
 
 
 async def unregister_instance() -> None:
@@ -74,8 +87,40 @@ async def unregister_instance() -> None:
         pass
 
 
+def _pid_alive(pid: int) -> bool:
+    """本机 pid 是否仍是活着的 uvicorn 进程（避免 SIGKILL 后 TTL 内残留心跳 / pid 复用误判）。"""
+    if pid == _PID:
+        return True
+    if os.name == "nt":  # Windows 无 /proc，保守信任心跳
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+        return "uvicorn" in cmd or "app.main:app" in cmd
+    except OSError:
+        return True  # 读不到就保守信任
+
+
 async def instance_alive(iid: str) -> bool:
-    return bool(await client().exists(_instance_key(iid)))
+    raw = await client().get(_instance_key(iid))
+    if raw is None:
+        return False
+    try:
+        info = json.loads(raw)
+    except (TypeError, ValueError):
+        return True  # 兼容滚动升级期间旧值 "1"
+    if not isinstance(info, dict):
+        return True
+    host, pid = info.get("host"), info.get("pid")
+    if host != _HOSTNAME or not isinstance(pid, int):
+        return True  # 非本机实例：无法用 pid 校验，保留多机多实例语义
+    return _pid_alive(pid)
 
 
 async def heartbeat_forever() -> None:
