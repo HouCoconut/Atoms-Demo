@@ -1,0 +1,149 @@
+<script setup>
+import { computed, nextTick, ref, watch } from 'vue'
+import { state, sendMessage, stopRun } from '../store'
+import RunCard from './RunCard.vue'
+
+const draft = ref('')
+const scroller = ref(null)
+const input = ref(null)
+
+const hasVersions = computed(() => state.versions.length > 0)
+
+const suggestion = computed(() => {
+  if (!state.project || state.running) return ''
+  const name = state.project.name || ''
+  if (!state.versions.length) return ''
+  if (name.includes('待办')) return '改成深色主题，并把输入框固定到底部'
+  if (name.includes('作品集')) return '把整体配色换成暖色，并加上工作经历时间线'
+  return '把主按钮改成更醒目的颜色，并在定价下方加一行客户评价'
+})
+
+const runningLabel = computed(() => {
+  const last = [...state.items].reverse().find((i) => i.kind === 'run' && i.phase !== 'done' && i.phase !== 'declined' && i.phase !== 'cancelled')
+  return state.running ? '停止生成' : ''
+})
+
+function submit() {
+  const t = draft.value.trim()
+  if (!t || state.running) return
+  draft.value = ''
+  sendMessage(t)
+  if (input.value) input.value.style.height = 'auto'
+}
+
+function useSuggestion() {
+  if (!suggestion.value || state.running) return
+  sendMessage(suggestion.value)
+}
+
+function onKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    submit()
+  }
+}
+
+function autoGrow(e) {
+  const el = e.target
+  el.style.height = 'auto'
+  el.style.height = Math.min(120, el.scrollHeight) + 'px'
+}
+
+watch(
+  () => state.items,
+  async () => {
+    await nextTick()
+    const el = scroller.value
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  },
+  { deep: true },
+)
+</script>
+
+<template>
+  <section class="chat">
+    <div ref="scroller" class="chat-scroll">
+      <template v-for="item in state.items" :key="item.id">
+        <div v-if="item.kind === 'user'" class="user-row">
+          <div class="user-bubble">{{ item.text }}</div>
+        </div>
+        <RunCard v-else :run="item" />
+      </template>
+    </div>
+
+    <footer class="composer-wrap">
+      <button v-if="suggestion" class="suggest" :disabled="state.running" @click="useSuggestion">
+        <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6L8 2z"/></svg>
+        <span class="sg-label">试试</span>
+        <span class="sg-text">{{ suggestion }}</span>
+        <svg class="sg-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L12 4M6 4h6v6"/></svg>
+      </button>
+
+      <div class="composer" :class="{ busy: state.running }">
+        <textarea
+          ref="input"
+          v-model="draft"
+          rows="1"
+          placeholder="继续描述你想修改的地方…"
+          @keydown="onKey"
+          @input="autoGrow"
+        ></textarea>
+        <div class="composer-row">
+          <span class="hint">{{ state.running ? '正在生成，可随时停止' : 'Enter 发送 · Shift + Enter 换行' }}</span>
+          <button v-if="state.running" class="btn sm danger stop" @click="stopRun">
+            <svg class="icon-svg" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
+            停止
+          </button>
+          <button v-else class="send-btn" :disabled="!draft.trim()" title="发送" @click="submit">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V4m0 0L4.2 7.8M8 4l3.8 3.8"/></svg>
+          </button>
+        </div>
+      </div>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.chat { height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--bg-soft); }
+.chat-scroll { flex: 1; overflow-y: auto; padding: 16px 14px 8px; display: flex; flex-direction: column; gap: 12px; scroll-behavior: smooth; }
+
+.user-row { display: flex; justify-content: flex-end; animation: fadeUp 0.22s ease both; }
+.user-bubble {
+  max-width: 88%; background: #1d2130; border: 1px solid #2a3044; color: #e6e9f2;
+  padding: 9px 12px; border-radius: 12px 12px 4px 12px; font-size: 13px; line-height: 1.55;
+  white-space: pre-wrap; word-break: break-word;
+}
+
+.composer-wrap { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); background: linear-gradient(180deg, rgba(15, 17, 23, 0), var(--bg-soft) 28%); }
+.suggest {
+  width: 100%; display: flex; align-items: center; gap: 7px; margin-bottom: 8px;
+  padding: 7px 10px; border-radius: 9px; background: rgba(157, 140, 255, 0.07);
+  border: 1px dashed rgba(157, 140, 255, 0.35); color: #c9c1ff; font-size: 12px; text-align: left;
+  transition: 0.15s;
+}
+.suggest:hover:not(:disabled) { background: rgba(157, 140, 255, 0.13); }
+.suggest:disabled { opacity: 0.4; cursor: not-allowed; }
+.sg-label { flex: none; color: var(--dim); font-size: 11px; }
+.sg-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-arrow { width: 12px; height: 12px; flex: none; opacity: 0.7; }
+.suggest .icon-svg { flex: none; }
+
+.composer { background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-md); padding: 8px 10px 7px; transition: 0.15s; }
+.composer:focus-within { border-color: rgba(157, 140, 255, 0.5); box-shadow: 0 0 0 3px rgba(124, 108, 246, 0.1); }
+.composer.busy { opacity: 0.92; }
+textarea {
+  width: 100%; resize: none; border: none; outline: none; background: transparent;
+  color: var(--text); font-size: 13px; line-height: 1.55; padding: 2px; max-height: 120px;
+}
+textarea::placeholder { color: #5b6376; }
+.composer-row { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.hint { font-size: 11px; color: var(--dim); }
+.send-btn {
+  width: 30px; height: 30px; border-radius: 9px; border: none; display: grid; place-items: center;
+  background: linear-gradient(180deg, #a99bff, #8b78ff); color: #0b0c10; transition: 0.15s;
+}
+.send-btn svg { width: 15px; height: 15px; }
+.send-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.send-btn:disabled { background: var(--panel-3); color: #4d5568; cursor: not-allowed; }
+.stop { height: 28px; }
+</style>
