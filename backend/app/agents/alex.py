@@ -21,7 +21,18 @@ class AlexError(RuntimeError):
     """Alex 执行失败（模型/解析/超时/未产出 index.html）。"""
 
 
-def _build_llm() -> ChatDeepSeek:
+# 阶梯重试的最后一级：预算拉满仍失败时，主动降低单次输出规模（区块数、卡片数、分块写入）
+_COMPACT_ADDENDUM = """
+
+## 降级策略（本次生成已连续重试，务必优先保证交付一个完整页面）
+- 页面最多 4 个区块，每区块最多 3 张卡片；砍掉非必要的装饰、重复样式与冗余文案。
+- 禁止在回复里复述 HTML、代码或思考过程；写完文件后只输出一行版本说明。
+- create 时允许分块写入：先 write_file 写入含结构、基础样式与占位标记的骨架，再用 edit_file 逐段替换占位补齐区块；单次工具参数不要过长。
+- 目标是先交付一个完整可运行的 /index.html，而不是一次写完所有细节。
+"""
+
+
+def _build_llm(max_tokens: int) -> ChatDeepSeek:
     s = get_settings()
     if not s.deepseek_api_key:
         raise AlexError("DEEPSEEK_API_KEY 未配置（请复制 backend/.env.example 为 .env 并填入 Key）")
@@ -31,18 +42,22 @@ def _build_llm() -> ChatDeepSeek:
         api_base=s.deepseek_base_url,
         temperature=s.alex_temperature,
         reasoning_effort="low",
-        max_tokens=s.alex_max_tokens,
+        max_tokens=max_tokens,
         max_retries=2,
         request_timeout=120,
     )
 
 
-@lru_cache(maxsize=1)
-def get_alex_agent():
-    """Alex 是 deep agent：文件工具直接操作 state['files'] 这个虚拟工作区，无需真实沙箱。"""
+@lru_cache(maxsize=4)
+def get_alex_agent(max_tokens: int, compact: bool = False):
+    """Alex 是 deep agent：文件工具直接操作 state['files'] 这个虚拟工作区，无需真实沙箱。
+
+    按 (预算, 是否降规模) 缓存，最多 3 个实例，供阶梯重试切换配置。
+    """
+    prompt = ALEX_SYSTEM_PROMPT + (_COMPACT_ADDENDUM if compact else "")
     return create_deep_agent(
-        model=_build_llm(),
-        system_prompt=ALEX_SYSTEM_PROMPT,
+        model=_build_llm(max_tokens),
+        system_prompt=prompt,
         name="alex",
     )
 
@@ -203,12 +218,14 @@ def _summarize_failure(state: dict[str, Any] | None) -> str:
 async def run_alex(req: AlexRequest) -> AlexResult:
     """执行一次 Alex 编码：返回工作区最终文件、版本说明与用量。"""
     s = get_settings()
-    agent = get_alex_agent()
-
-    payload: dict[str, Any] = {"messages": [{"role": "user", "content": _build_user_content(req)}]}
+    # 阶梯式自动重试：首次 64K → 第二次 128K → 第三次 128K + 降规模策略
+    steps = [
+        (s.alex_max_tokens, False),
+        (s.alex_retry_max_tokens, False),
+        (s.alex_retry_max_tokens, True),
+    ]
+    user_content = _build_user_content(req)
     seeded = {"/" + k.lstrip("/"): {"content": v, "encoding": "utf-8"} for k, v in req.current_files.items() if isinstance(v, str)}
-    if seeded:
-        payload["files"] = seeded
 
     t0 = time.perf_counter()
     state: dict[str, Any] | None = None
@@ -216,13 +233,18 @@ async def run_alex(req: AlexRequest) -> AlexResult:
     last_error = ""
     tokens_in = tokens_out = 0  # 累计所有尝试（含失败/被重试的那次）的用量，避免少计
     tool_calls: list[str] = []
-    for attempt in range(1, 3):  # 模型偶发截断/空响应时重试一次
+    for attempt, (max_tokens, compact) in enumerate(steps, 1):
+        tag = f"第 {attempt} 次（预算 {max_tokens}{' + 降规模' if compact else ''}）"
+        agent = get_alex_agent(max_tokens, compact)
+        payload: dict[str, Any] = {"messages": [{"role": "user", "content": user_content}]}
+        if seeded:
+            payload["files"] = seeded
         try:
             state = await asyncio.wait_for(agent.ainvoke(payload, config={"recursion_limit": 40}), timeout=s.alex_timeout_s)
         except asyncio.TimeoutError as exc:
-            raise AlexError(f"Alex 编码超时（>{s.alex_timeout_s:.0f}s）") from exc
+            raise AlexError(f"Alex 编码超时（>{s.alex_timeout_s:.0f}s，{tag}）") from exc
         except Exception as exc:  # noqa: BLE001
-            last_error = f"{type(exc).__name__}: {exc}"
+            last_error = f"{tag}：{type(exc).__name__}: {exc}"
             continue
         messages = state.get("messages", [])
         a, b, tc = _collect_usage(messages)
@@ -235,11 +257,11 @@ async def run_alex(req: AlexRequest) -> AlexResult:
         if len(html) >= 200 and "</html>" in html.lower():
             tool_calls = tc
             break
-        last_error = f"未产出完整的 index.html（{_summarize_failure(state)}，当前 {len(html)} 字符）"
+        last_error = f"{tag}：未产出完整的 index.html（{_summarize_failure(state)}，当前 {len(html)} 字符）"
         files = {}
 
     if not files or "index.html" not in files:
-        raise AlexError(f"Alex 编码失败（已重试）：{last_error}")
+        raise AlexError(f"Alex 编码失败（已自动重试 {len(steps)} 次）：{last_error}")
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return AlexResult(

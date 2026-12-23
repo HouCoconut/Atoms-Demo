@@ -24,7 +24,10 @@ class Settings:
     alex_model: str = "deepseek-flash"
     alex_temperature: float = 0.2
     alex_timeout_s: float = 180.0
-    alex_max_tokens: int = 8192
+    # 首次生成预算（思考模式下 max_tokens 同时约束思维链与回答，官方默认 64K）
+    alex_max_tokens: int = 65536
+    # 阶梯重试时的预算：第二次、第三次用 128K；第三次额外启用降规模策略
+    alex_retry_max_tokens: int = 131072
     repair_max_rounds: int = 1
     # 意图路由 / 对话回复 / DeepSeek 联网搜索
     router_timeout_s: float = 45.0
@@ -60,7 +63,8 @@ def get_settings() -> Settings:
         alex_model=os.getenv("ALEX_MODEL", "deepseek-flash"),
         alex_temperature=float(os.getenv("ALEX_TEMPERATURE", "0.2")),
         alex_timeout_s=float(os.getenv("ALEX_TIMEOUT_S", "180")),
-        alex_max_tokens=int(os.getenv("ALEX_MAX_TOKENS", "8192")),
+        alex_max_tokens=int(os.getenv("ALEX_MAX_TOKENS", "65536")),
+        alex_retry_max_tokens=int(os.getenv("ALEX_RETRY_MAX_TOKENS", "131072")),
         repair_max_rounds=int(os.getenv("REPAIR_MAX_ROUNDS", "1")),
         router_timeout_s=float(os.getenv("ROUTER_TIMEOUT_S", "45")),
         reply_timeout_s=float(os.getenv("REPLY_TIMEOUT_S", "60")),

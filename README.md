@@ -170,7 +170,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Router（意图路由）**：`deepagents + deepseek-flash + ToolStrategy(RouteDecision)` 输出 `{intent, reason, queries[], needs_location}`；输入附带当前日期（北京时间）、项目是否有版本、最近 4 条对话与位置三态（已确认城市 / 未知 / 用户已跳过）；只会给 search 意图生成 1–3 个检索词，规则强调「看用户想要什么结果而不是字面有没有『做/写』」「拿不准优先 clarify」；`needs_location` 仅在问题依赖用户所在位置且位置未知、未跳过、且非 build 时为 `true`
 - **Responder（对话 / 澄清 / 搜索）**：`chat_reply` / `clarify_reply` 用 `ChatDeepSeek` 直接生成（system prompt 约束简洁、如实、不编造 Markdown 标题）；`web_search_reply` 直接 `POST {DEEPSEEK_BASE_URL}/chat/completions`，带 `tools:[{"type":"deepseek_web_search"}]` 与 `thinking:{"type":"disabled"}`（非思考模式，约 2–5s），从响应 `server_tool_calls[].calls[].sources` 与 `annotations[].url_citation` 汇总来源（去重、上限 `SEARCH_MAX_SOURCES=6`）；服务端工具不计费，仅计 token
 - **Mike（Team Leader）**：`deepseek-flash`、`reasoning_effort=low`、`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 重试 1 次
-- **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`、`max_tokens=8192`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明
+- **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明。**阶梯式自动重试**（`run_alex`）：首次 `max_tokens=65536`（官方思考模式默认值，思考 token 与回答共用预算）→ 第二次 `131072` → 第三次 `131072` + 降规模提示词（最多 4 区块 / 每区 3 卡片、不复述 HTML 与思考过程、允许先写骨架再 `edit_file` 分块补齐）。三次都用同一份用户消息与 Spec，按 `(预算, 是否降规模)` 缓存 agent；任一次产出完整 `index.html` 即结束，用量累计所有尝试。失败后 run 进入 `failed`，前端还有「重试」按钮可用原指令重跑
 - **Verifier（确定性步骤，非 LLM）**：静态检查见 `services/verifier.py`；运行时错误由预览页上报
 - 模型、超时、修复轮数、搜索来源数、建议生成超时均可在 `backend/.env` 调整（见 `.env.example` 的 `ROUTER_* / REPLY_* / SEARCH_* / SUGGEST_TIMEOUT_S`）
 
