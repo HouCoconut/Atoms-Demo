@@ -896,10 +896,6 @@ export async function loadHistory() {
 export async function openProject(id) {
   if (!id) return
   if (state.view === 'workspace' && state.project?.id === id) return
-  if (state.running || state.thinking) {
-    state.error = '当前会话仍在处理中，请等待完成或先停止后再切换会话'
-    return
-  }
   state.error = ''
   state.mobileTab = 'chat'
   try {
