@@ -114,7 +114,7 @@ def verify_files(files: dict[str, str]) -> dict:
     use_local = bool(_LOCAL_STORAGE_RE.search(text_all))
     other = sorted({m.group(0) for m in _OTHER_STORAGE_RE.finditer(text_all)})
     if use_local:
-        storage_note = "数据自动存到服务器，刷新或重开工作台都还在"
+        storage_note = "数据自动存到服务器"
     else:
         storage_note = "未使用本地存储，刷新后状态重置"
     if other:
