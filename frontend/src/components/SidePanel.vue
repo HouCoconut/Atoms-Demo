@@ -226,6 +226,7 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.5L9 2.5z"/><path d="M9 2.5v3h3"/></svg>
               {{ currentFile || 'index.html' }}
             </span>
+            <span v-if="activeVersion" class="vlabel mono" :title="`当前代码版本：${activeVersion.label}`">{{ activeVersion.label }}</span>
             <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
             <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
             <span v-if="zipState === 'fail'" class="copy-tip">下载失败，请重试</span>
@@ -339,6 +340,10 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 .zip-btn svg { width: 13px; height: 13px; flex: none; }
 .file { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); flex: 1; }
 .file svg { width: 13px; height: 13px; color: #8f9ab0; }
+.vlabel {
+  flex: none; padding: 1px 7px; border-radius: 6px; font-size: 10.5px;
+  color: #c7c9ff; background: rgba(123, 119, 238, 0.14); border: 1px solid rgba(123, 119, 238, 0.28);
+}
 .size { font-size: 10.5px; color: var(--dim); }
 .copy-tip { font-size: 10.5px; color: #ffb4b4; white-space: nowrap; }
 .btn.failed { color: #ffb4b4; border-color: rgba(248, 113, 113, 0.35); }
