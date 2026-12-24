@@ -2,7 +2,7 @@
 
 类 Atoms 的多智能体应用生成系统（ROOT 笔试 Demo）。
 
-> 一句话 → **意图路由（Router）** 判断你要做什么：想生成/修改页面 → **Mike** 规划并产出 Spec → 人工 Approve → **Alex** 写代码 → **Verifier** 校验（静态检查 → headless Chromium 后端运行验证 → 预览页运行时错误上报，有错则触发 Alex 自动修复 1 轮）→ 预览 → 多轮修改 → 版本回滚；咨询问题 → 直接如实回答；要查实时信息 → **DeepSeek 联网搜索**并附来源；意图不明确 → 反问澄清。
+> 一句话 → **意图路由（Router）** 判断你要做什么：想生成/修改页面 → **Mike** 规划并产出 Spec → 人工 Approve → **Alex** 写多文件 React 工程（Vite + React 18）→ **Verifier** 校验（Vite 构建 → 静态检查 → headless Chromium 后端运行验证 → 预览页运行时错误上报，有错则触发 Alex 自动修复 1 轮）→ 预览 → 多轮修改 → 版本回滚；咨询问题 → 直接如实回答；要查实时信息 → **DeepSeek 联网搜索**并附来源；意图不明确 → 反问澄清。
 
 前后端已全链路接入真实环境：**DeepSeek**（Router / Mike / Alex / 对话回复 / `deepseek_web_search` 联网搜索）、**PostgreSQL**（项目、消息、run、步骤、事件、版本）、**Redis**（事件 Pub/Sub、项目锁与轮次锁），前端不再包含 Mock 引擎或示例模板。
 
@@ -19,7 +19,8 @@ backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/services/runs.py      run 编排 / 状态机 / 事件 / 版本
   app/services/turns.py     消息轮次：位置解析 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
   app/services/geo.py       地理位置：经纬度反向地理编码（BigDataCloud）+ IP 城市估算（pconline → ipwho.is → ipinfo.io）
-  app/services/verifier.py  Verifier 确定性静态校验
+  app/services/verifier.py  Verifier 确定性静态校验（多文件 React 工程结构 / 入口挂载 / 依赖白名单 / 持久化 / 外链）
+  app/services/builder.py   构建步骤：Vite 打包生成的多文件 React 工程 → dist 产物（失败错误交给 Alex 自动修复）
   app/services/runtime_check.py  Verifier 后端运行时验证（headless Chromium 真实加载预览页）
   app/db.py, cache.py, config.py, schemas.py
   app/sql/schema.sql        projects / messages / runs / steps / events / versions
@@ -37,6 +38,11 @@ deploy/
 ## 本地启动
 
 ```bash
+# 0) 生成产物的构建工具链（Node 18+）：生成结果是 Vite + React 工程，后端构建步骤需要共享 node_modules
+#    生产环境装在 /opt/atoms/react-toolchain；本地开发可用 ATOMS_REACT_TOOLCHAIN 指向任意目录
+mkdir -p /opt/atoms/react-toolchain && cd /opt/atoms/react-toolchain
+npm init -y && npm i react@18.3.1 react-dom@18.3.1 && npm i -D vite@5.4.11 @vitejs/plugin-react@4.3.4
+
 # 1) 后端（需 PostgreSQL / Redis 可达；库不存在先 CREATE DATABASE atoms_demo，表在启动时自动建）
 cd backend
 python -m pip install -r requirements.txt
@@ -68,6 +74,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - nginx 对 `/api/` 必须 `proxy_buffering off` 且长超时，否则 SSE 事件会被缓冲、长连接被切断
 - 后端单 worker；重启（`systemctl restart atoms`）时 `KillSignal=SIGINT` 触发优雅退出，重启后按 Redis 实例心跳/run 归属恢复被中断的 run
 - 运行时验证依赖 headless Chromium：`pip install playwright` + `playwright install chromium`（装到 `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`，Debian 系还需 `libxkbcommon0 libgbm1 libnss3` 等系统库）；未安装时校验步骤自动降级为「跳过」，不影响静态校验与生成
+- 构建步骤依赖 Node 20 + 预装工具链 `/opt/atoms/react-toolchain`（react / react-dom / vite / @vitejs/plugin-react，`node_modules` 共享、构建时软链，不联网不跑 npm install）；同时只跑一个 vite build（`NODE_OPTIONS=--max-old-space-size=384`，超时 75s）；未安装时构建步骤自动降级为「跳过」
 
 ## 已实现的能力（全部走真实后端）
 
@@ -89,13 +96,13 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - 已确认的位置静默记录在前端本地缓存（`localStorage` 的 `atoms.geo`）并在后续消息里自动附带，**界面不展示位置胶囊**；清掉该缓存（`clearGeo()`）后，下一个位置类提问会重新在对话流里出卡片请你确认
   - 新的用户消息会让尚未处理的位置卡片自动过期（`expired`），过期/已处理的卡片不能再提交（409）
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
-- **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链；可用 `localStorage` 持久化需要保留的状态）；首版一次写完，修改/修复先读后改
+- **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出**多文件 Vite + React 18 工程**：`/package.json`、`/index.html`（`#root` + `<script type="module" src="/src/main.jsx">`）、`/src/main.jsx`（`createRoot` + 引入全局样式）、`/src/App.jsx`、`/src/styles.css`，页面复杂时拆 `/src/components/*.jsx` 与自定义 hooks（如 `/src/hooks/useTodos.js`）；只允许 `react` / `react-dom` 与相对导入（禁止其它包与 CDN），用 `localStorage` 持久化（兼容层已接管）；首版一次写出全部文件，修改/修复先 `ls` / `read_file` 再最小化 `edit_file` / `write_file`，改完输出一行版本说明
 - **生成应用的持久化（不只存在内存里）**：预览响应在页面脚本之前注入一层本地存储兼容层（`api.py` 的 `_STORAGE_SHIM`）——在 sandbox iframe（opaque origin，原生 `localStorage` 会抛 SecurityError）里用 `Object.defineProperty` 接管 `window.localStorage` / `window.sessionStorage`：初始值来自服务端按项目保存的快照（`project_storage` 表），`setItem/removeItem/clear` 经 `postMessage` 发给主站，前端防抖 600ms 调 `POST /api/projects/{id}/storage` 回写（键 ≤100 个、单值 ≤8KB、总量 ≤64KB），刷新页面 / 重开工作台后再打开预览自动恢复。**不改沙箱、不给 `allow-same-origin`**
-- **Verifier 校验**：两层确定性校验（非 LLM）。① **静态检查**：HTML 结构、script/style 配对、数据持久化提示（使用 `localStorage` 记为 ✓ 兼容层已接管；`indexedDB`/`document.cookie` 仍判失败）、外部资源；② **后端运行验证**：静态检查通过后，后端用 headless Chromium 真实打开预览 URL（与 iframe 相同的 CSP sandbox），等 JS 渲染完成后检查「页面可加载（HTTP 200）」「页面已渲染内容（可见文本 / 可交互元素 / 图形）」「无未捕获异常（pageerror）」「无 console.error」「基础交互无异常（点击一个安全的主按钮后仍无报错）」五项，步骤明细逐行给出 ✓/✕。任一项不过都会带着具体错误进入同一修复链路（错误文案形如 `运行时验证未通过：无未捕获异常（Uncaught TypeError: ...）`）；预览 iframe 仍保留 `error` / `unhandledrejection` 上报作为用户打开预览后的兜底
+- **Verifier 校验（三层确定性校验，非 LLM）**：① **构建**（`services/builder.py`）：把工程写入临时目录、软链共享 `node_modules`，执行真实 `vite build`（`base: './'`，esbuild 编译 JSX + 打包 + CSS 抽取），收集 `dist` 产物（`index.html` + `assets/*.js|css`）；构建失败（JSX 语法错误、导入不存在、缺入口文件等）把错误信息（工程内相对路径 + 行号）直接交给 Alex 自动修复。② **静态检查**（`services/verifier.py`）：工程结构完整（`index.html / src/main.jsx / src/App.jsx` + `package.json` 声明 react / react-dom）、入口挂载（`#root` + module 入口 + `createRoot` 挂载 App）、依赖白名单（仅 `react` / `react-dom` 与相对导入）、数据持久化（使用 `localStorage` 记为 ✓ 兼容层已接管；`indexedDB` / `document.cookie` 判失败）、无外部资源依赖。③ **后端运行验证**：构建与静态检查通过后，用 headless Chromium 真实打开预览 URL（与 iframe 相同的 CSP sandbox）：页面可加载（HTTP 200）、页面已渲染内容（可见文本 / 可交互元素 / 图形）、无未捕获异常、无 console.error、基础交互无异常（点击一个安全的主按钮后仍无报错）。任一项不过都会带着具体错误进入同一修复链路；预览 iframe 仍保留 `error` / `unhandledrejection` 上报作为兜底
 - **自动修复闭环（≤1 轮）**：静态检查不过自动进入 `fixing`；运行时错误上报触发同一修复链路（`检测到运行时异常` → `根据错误日志自动修复` → 新版本 → `二次校验` → `succeeded / failed`）；超限返回 409。**浏览器扩展噪音不计入**：预览注入的上报脚本、前端 `reportFromPreview` 与后端 `submit_runtime_errors` 三层都会丢弃来源 / 调用栈 / 消息指向 `*-extension://`（如 MetaMask 的 `Failed to connect to MetaMask`）的报错，不占用修复轮次、不会在生成完正常版本后又自动多生成一个「修复版」，所以一次生成就是最终版本；超限的 409 前端静默处理，不再弹红色提示横幅。**修复目标版本正确**：只有当前预览版本（`projects.active_version_id`）正好是该 run 产出时才受理上报，否则返回 `{accepted:false, ignored:"stale-version"}` 静默忽略（回滚到旧版本后旧预览页的报错不会触发修复）；修复基于 active 版本而不是最新版本，回滚后不会去改最新版
 - **多轮修改**：带上一版文件 + Spec + 最近对话；每轮产出不可变新版本 `v1, v2, ...`
-- **预览**：iframe 加载 `/preview/{project}/{version}/index.html`（响应期注入上报脚本，落库文件保持干净；响应头带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups`，即使「新窗口打开」也在独立不透明源里运行，生成页无法以应用同源身份调用 `/api`）；支持版本切换、刷新、新窗口（原工具条上的「桌面 / 手机」尺寸切换与预览上方的模拟浏览器地址条已移除，预览区就是一块干净的应用画布）
-- **版本 / 回滚**：右侧抽屉内的「代码 / 版本」面板（代码行号与复制；版本列表与回滚）、回滚同步更新服务端 `active_version_id`；用户点停止后即使 Alex 刚好跑完也不会再写出版本（`_create_version` 在事务内对 run 状态 `FOR UPDATE` 校验，已取消则跳过）；复制优先用 `navigator.clipboard`（仅在 HTTPS / localhost 可用），不可用或写入失败时降级为隐藏 textarea + `document.execCommand('copy')`，仍失败则按钮变红显示「复制失败」并在旁边提示「请手动选中代码复制（Ctrl+C）」，不再静默无反应；ZIP 导出接口 `GET /api/versions/{id}/download` 保留，但界面侧栏的「导出 ZIP」入口已移除
+- **预览**：iframe 加载 `/preview/{project}/{version}/index.html`——新版多文件版本服务的是 `versions.bundle` 构建产物（`index.html` + `assets/*.js|css`），旧版单文件版本（bundle 为空）回退到 `files`；HTML 响应期注入 localStorage 兼容层与上报脚本（落库源码保持干净；`Access-Control-Allow-Origin: *` 让不透明源下的 module script / `crossorigin` 样式能加载 `./assets/*`）；响应头带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups`，即使「新窗口打开」也在独立不透明源里运行，生成页无法以应用同源身份调用 `/api`；构建未通过的 React 版本给出「暂无预览」提示页；支持版本切换、刷新、新窗口（原「桌面 / 手机」尺寸切换与模拟地址条已移除，预览区就是一块干净的应用画布）
+- **版本 / 回滚**：右侧抽屉内的「代码 / 版本」面板（**代码面板展示多文件**：`index.html` / `src/main.jsx` / `src/App.jsx` / `src/styles.css` / `src/components/*.jsx` / `package.json` / `vite.config.js` 以文件标签切换，带行号与单文件复制；版本列表显示文件数与体积并支持回滚）、回滚同步更新服务端 `active_version_id`；用户点停止后即使 Alex 刚好跑完也不会再写出版本（`_create_version` 在事务内对 run 状态 `FOR UPDATE` 校验，已取消则跳过）；复制优先用 `navigator.clipboard`（仅在 HTTPS / localhost 可用），不可用或写入失败时降级为隐藏 textarea + `document.execCommand('copy')`，仍失败则按钮变红显示「复制失败」并在旁边提示「请手动选中代码复制（Ctrl+C）」，不再静默无反应；ZIP 导出接口 `GET /api/versions/{id}/download` 导出的是可运行的 Vite 工程源码（含 `package.json` / `vite.config.js` / `src/**`，`npm i && npm run build` 即可），界面侧栏的「导出 ZIP」入口已移除
 - **实时与恢复**：SSE 事件流（`Last-Event-ID` 断点续传、15s 心跳）；刷新页面后按 `localStorage` 中的项目 id 从后端完整恢复对话、Plan、步骤与版本
 - **历史会话列表**：左侧栏「新建对话」入口做成**幽灵行**（位于品牌栏下方、**欢迎页与工作台都常驻显示**，与会话条目同为透明行、悬停才出底色；左侧是淡紫圆底的 ＋ 图标 + 「新建对话」文字，不再用整行描边按钮；≤1080px 图标栏下只留圆形 ＋；顶部的 Atoms 品牌标志仅作标识、**不再可点击**，新建对话统一走这一行），侧栏已去掉原有的「当前会话」名称与状态胶囊（当前会话由历史列表高亮标识），下方「历史会话」展示最近 50 个会话（按最近活跃时间倒序，每条只显示会话名称，悬停显示首条提问；标题行可点击**折叠/展开**，折叠状态记在 `localStorage` `atoms.histCollapsed`），点击切换会话（关闭旧 SSE、加载该项目全部消息 / 位置卡片 / run / 版本并重连事件流，当前会话高亮）；欢迎页也能直接回到历史会话；条目右侧 × 需**点两次确认**后删除（`DELETE /api/projects/{id}` 级联删除消息/run/步骤/事件/版本，正在处理或生成中的会话返回 409，仅停在「等待批准」的规划可随会话一起删除）；新建会话或收到新回复 / 新版本后列表自动刷新
 - **消息队列（忙碌时排队，类 Atoms Queue）**：智能体正在处理（规划中 / 生成中 / 等审批 / 思考中）时输入框仍可打字，占位提示变为「按 Return 排队…」，输入框右下角**只有一个按钮**（发送 / 队列 / 停止三合一）：空闲时是紫色 ↑ 发送；忙碌且输入框有字时变成队列按钮，按 Return 或点它**不打断当前任务**，把这条指令放进输入框上方的**队列面板**；忙碌且输入框为空时变成紫色 ■ 停止（淡紫底 + 紫色描边与方块，点一下即停止当前任务）：
@@ -137,8 +144,8 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Redis 只做实时分发**：事件先 `INSERT INTO events` 拿到自增 `id`，再 `PUBLISH atoms:events:{project_id}`；SSE 连接「先订阅 → 回放 PG 中 `id > Last-Event-ID` 的历史 → 再消费实时事件并按 id 去重」，断线重连不丢事件，多实例任一节点都能推送
 - **Run 状态机**：`queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded`；旁路终态 `declined / failed / cancelled`；修复轮数记录在 `runs.repair_rounds`（上限 `REPAIR_MAX_ROUNDS=1`）
 - **启动恢复（进程重启不留死锁）**：`main.py` 的 lifespan 在建表 / 连 Redis 之后调用 `runs.recover_interrupted_runs()` —— 把上次进程异常退出时仍停在 `queued / planning / approved / running / verifying / fixing` 的孤儿 run 统一置为 `failed`（error=「服务已重启，本次生成被中断，请重新发送消息」），仍在 `running` 的步骤置 `failed`，补写 `step.finished` + `run.status` 事件（SSE 重放后前端直接显示「失败」而不是一直转圈）；随后 `cache.sweep_run_locks` 清掉值已不是活跃 run 的 `atoms:lock:project:*` 孤锁、`cache.clear_turn_locks` 清掉 `atoms:turn:project:*` 轮次孤锁。**多实例 / 多 Worker 安全**：每个进程启动生成实例 id 并在 Redis 维持心跳（`atoms:instance:{id}`，TTL 20s、5s 续期，退出时删除）；创建 run、审批通过、运行时修复会把 run 归属到当前实例（`atoms:runowner:{run_id}`），轮次锁值也带实例前缀 —— 启动恢复只收尾「归属实例已失联」的 run、只清持有实例已失联的轮次锁，不会误杀同一部署里其它存活实例正在跑的任务（run 锁的清理本来就按「库里仍活跃的 run id」判断，同样安全）。停在 `waiting_approval` 的 run 不动（计划已落库，仍可 Approve / Decline）。这样即使生成中途发版 / 热重载 / 进程被杀，也不会因为部分唯一索引 `uq_active_run_per_project` 把该会话永久卡在 409「已有正在进行的生成」；被中断的卡片在界面上直接显示失败原因与「重试」按钮（见前端「失败重试」）
-- **版本不可变**：`versions(id, project_id, number, label, summary, files JSONB, run_id, parent_version_id)`；回滚只改 `projects.active_version_id`
-- **事件类型**：`message.created`、`card.location`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`card.suggestion`、`verify.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
+- **版本不可变**：`versions(id, project_id, number, label, summary, files JSONB 工程源码, bundle JSONB 构建产物, run_id, parent_version_id)`；`bundle` 为 Vite `dist` 产物（`index.html` + `assets/*.js|css`），预览优先服务它；回滚只改 `projects.active_version_id`
+- **事件类型**：`message.created`、`card.location`、`turn.started`、`turn.stage`、`route.decided`、`message.failed`、`run.created`、`run.status`、`step.started`、`step.finished`、`card.plan`、`card.version`、`card.suggestion`、`verify.result`、`build.result`；统一形状 `{id, project_id, run_id, type, payload, created_at}`
 - **消息轮次（turns）**：`POST /messages` 先落库 user 消息并占轮次锁（`atoms:turn:project:{id}`，与生成锁 `atoms:lock:project:{id}` 分离），返回 `{turn_id, message_id, status:"routing"}`；后台 `execute_turn` 调 Router：
   - `build` → 以同一 `message_id` 创建 run（`runs.trigger_message_id`），后续完全复用 Mike → 审批 → Alex 流程
   - `chat / search / clarify` → 不建 run、不占生成锁，回复写入 `messages(role='assistant', meta={intent, reason, queries, sources, reply_meta, route_meta, tokens})` 并推 `message.created`
@@ -165,8 +172,8 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | GET | `/api/runs/{id}` | run 详情（含 steps） |
 | POST | `/api/runs/{id}/approve` / `decline` / `cancel` | 审批：approve 后自动后台生成；非法状态 409 |
 | POST | `/api/runs/{id}/runtime-errors` | 预览页上报运行时错误 → 202 `{accepted, repair_round}`；扩展脚本噪音返回 `{accepted:false, ignored:"browser-extension"}`（不占轮次、不修）；状态不符或超修复上限 409 |
-| GET | `/api/versions/{id}` / `/api/versions/{id}/download` | 版本详情；下载 ZIP（干净源码） |
-| GET | `/preview/{project_id}/{version_id}/{path}` | 预览产物（HTML 响应期注入 localStorage 兼容层快照 + 错误上报脚本，`no-store`） |
+| GET | `/api/versions/{id}` / `/api/versions/{id}/download` | 版本详情（`files` 工程源码、`built`、`bundle_files`、`size`）；下载 ZIP（可运行的 Vite 工程源码） |
+| GET | `/preview/{project_id}/{version_id}/{path}` | 预览产物：新版服务 `versions.bundle` 构建产物（`index.html` + `assets/*`），旧版单文件回退 `files`；HTML 响应期注入 localStorage 兼容层快照 + 错误上报脚本，`no-store`、`CSP sandbox`、`ACAO *` |
 | POST | `/api/agents/mike/plan` | 直连 Mike（不落库，调试用） |
 
 ### Agent 说明
@@ -174,13 +181,13 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Router（意图路由）**：`deepagents + deepseek-flash + ToolStrategy(RouteDecision)` 输出 `{intent, reason, queries[], needs_location}`；输入附带当前日期（北京时间）、项目是否有版本、最近 4 条对话与位置三态（已确认城市 / 未知 / 用户已跳过）；只会给 search 意图生成 1–3 个检索词，规则强调「看用户想要什么结果而不是字面有没有『做/写』」「拿不准优先 clarify」；`needs_location` 仅在问题依赖用户所在位置且位置未知、未跳过、且非 build 时为 `true`
 - **Responder（对话 / 澄清 / 搜索）**：`chat_reply` / `clarify_reply` 用 `ChatDeepSeek` 直接生成（system prompt 约束简洁、如实、不编造 Markdown 标题）；`web_search_reply` 直接 `POST {DEEPSEEK_BASE_URL}/chat/completions`，带 `tools:[{"type":"deepseek_web_search"}]` 与 `thinking:{"type":"disabled"}`（非思考模式，约 2–5s），从响应 `server_tool_calls[].calls[].sources` 与 `annotations[].url_citation` 汇总来源（去重、上限 `SEARCH_MAX_SOURCES=6`）；服务端工具不计费，仅计 token
 - **Mike（Team Leader）**：`deepseek-flash`、`reasoning_effort=low`、`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 重试 1 次
-- **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明。**阶梯式自动重试**（`run_alex`）：首次 `max_tokens=65536`（官方思考模式默认值，思考 token 与回答共用预算）→ 第二次 `131072` → 第三次 `131072` + 降规模提示词（最多 4 区块 / 每区 3 卡片、不复述 HTML 与思考过程、允许先写骨架再 `edit_file` 分块补齐）。三次都用同一份用户消息与 Spec，按 `(预算, 是否降规模)` 缓存 agent；任一次产出完整 `index.html` 即结束，用量累计所有尝试。失败后 run 进入 `failed`，前端还有「重试」按钮可用原指令重跑
-- **Verifier（确定性步骤，非 LLM）**：静态检查见 `services/verifier.py`；后端运行时验证见 `services/runtime_check.py`（headless Chromium 加载 `/preview/{project}/{version}/index.html`，实测渲染与报错，Playwright 未安装时降级跳过）；运行时错误另有预览页上报
+- **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明。产物必须是完整的 Vite + React 工程：入口文件 `index.html`（`#root` + module 脚本）、`src/main.jsx`（`createRoot` 挂载 App）、`src/App.jsx` 缺一即判未完成。**阶梯式自动重试**（`run_alex`）：首次 `max_tokens=65536`（官方思考模式默认值，思考 token 与回答共用预算）→ 第二次 `131072` → 第三次 `131072` + 降规模提示词（最多 4 区块 / 每区 3 卡片、不复述代码与思考过程、允许分文件先写骨架再 `edit_file` 分块补齐）。三次都用同一份用户消息与 Spec，按 `(预算, 是否降规模)` 缓存 agent；任一次产出完整工程即结束，用量累计所有尝试。失败后 run 进入 `failed`，前端还有「重试」按钮可用原指令重跑
+- **Verifier（确定性步骤，非 LLM）**：构建见 `services/builder.py`（Vite + React 工程打包，失败错误交给 Alex）；静态检查见 `services/verifier.py`（工程结构 / 入口挂载 / 依赖白名单 / 数据持久化 / 无外链）；后端运行时验证见 `services/runtime_check.py`（headless Chromium 加载 `/preview/{project}/{version}/index.html`，实测 React 渲染与报错，Playwright 未安装时降级跳过）；运行时错误另有预览页上报
 - 模型、超时、修复轮数、搜索来源数、建议生成超时均可在 `backend/.env` 调整（见 `.env.example` 的 `ROUTER_* / REPLY_* / SEARCH_* / SUGGEST_TIMEOUT_S`）
 
 ## 已知边界与后续优先级
 
-- 生成产物限定单文件 `index.html`（无多页路由 / 构建步骤），多文件与框架工程化（真 React 工程产物）是后续演进方向
+- 生成产物为**单页**多文件 Vite + React 18 工程（一个 `index.html` 入口，无多页路由）；依赖只有预装的 react / react-dom（不支持引入其它 npm 包或 TypeScript / Tailwind 等需要额外构建插件的方案）；构建为服务端共享工具链离线执行，版本产物即 `dist`，不做多页面路由或运行时 SSR
 - 运行时验证为「加载 + 渲染 + 异常捕获 + 单个主按钮点击探测」，不是完整的交互用例回放；运行时错误上报仍保留为用户打开预览后的兜底
 - chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
 - 地理位置：浏览器定位只在用户点击卡片里的「浏览器精确定位」时才调用，且需要安全上下文（HTTPS 或 localhost）并授权；被拒绝/不可用时卡片内提示改用「使用当前城市」或手动输入。「使用当前城市」由服务端按 IP 估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市按用户给的城市名直接使用，不做行政区划校验

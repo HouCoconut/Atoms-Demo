@@ -140,11 +140,11 @@
   <h1>Atoms-Demo 交付说明</h1>
 
   <blockquote>
-    <p>多智能体协作生成可运行的网页应用：意图路由判断你要做什么，Mike 规划并产出 Spec，人工批准后 Alex 写代码，Verifier 校验（静态检查 → 后端 headless Chromium 运行验证 → 预览页运行时错误上报，有错自动修复一轮），产物以可视化网页形式实时预览，支持多轮修改与版本回滚。</p>
+    <p>多智能体协作生成可运行的网页应用：意图路由判断你要做什么，Mike 规划并产出 Spec，人工批准后 Alex 写多文件 React 工程，Verifier 校验（Vite 构建 → 确定性静态检查 → 后端 headless Chromium 运行验证 → 预览页运行时错误上报，有错自动修复一轮），产物以可视化网页形式实时预览，支持多轮修改与版本回滚。</p>
     <ul>
       <li>在线体验：<a href="https://atoms.stargaze.com.cn">https://atoms.stargaze.com.cn</a></li>
       <li>源代码：<a href="https://github.com/HouCoconut/Atoms-Demo">https://github.com/HouCoconut/Atoms-Demo</a></li>
-      <li>技术栈：Vue 3 + Vite / FastAPI + deepagents + LangChain + LangGraph / DeepSeek / PostgreSQL / Redis / Playwright（headless 运行时验证）</li>
+      <li>技术栈：Vue 3 + Vite / FastAPI + deepagents + LangChain + LangGraph / DeepSeek / PostgreSQL / Redis / Node 20 + Vite（构建生成产物）/ Playwright（headless 运行时验证）</li>
     </ul>
   </blockquote>
 
@@ -157,9 +157,9 @@
   <ol>
     <li><strong>意图路由（Router）</strong>：先判断用户要的是 <code>build</code>（生成/修改应用）、<code>chat</code>（咨询）、<code>search</code>（实时信息）还是 <code>clarify</code>（意图不清），输出 <code>{intent, reason, queries[], needs_location}</code>。只有 build 才创建 run，避免把闲聊也算成一次生成任务。</li>
     <li><strong>规划（Mike / Team Leader）</strong>：把需求转成执行计划与 Spec（页面分区、交互特性、视觉风格、验收标准），<strong>先给人看，再批准执行</strong>。等待审批是刻意保留的人工干预点，也是 Atoms 类产品的核心交互体验。</li>
-    <li><strong>实现（Alex / Engineer）</strong>：基于 Spec 写代码，产物从 deepagents 的文件状态中提取，写入版本表。</li>
-    <li><strong>验证（Verifier，确定性步骤而非 LLM）</strong>：三层校验——① 静态检查（HTML 结构、脚本/样式配对、外部资源、数据持久化提示）；② 后端运行时验证：用 headless Chromium 真实打开预览页，检查页面可加载、已渲染内容、无未捕获异常、无 console.error、点击主按钮无异常；③ 预览页注入脚本兜底捕获用户打开预览后的运行时错误。任一项不过都会带着具体错误触发 Alex 自动修复最多一轮。</li>
-    <li><strong>交付与迭代</strong>：版本卡片 + 预览 iframe + 下一步修改建议；支持基于已有版本继续对话修改、回滚到任意版本。</li>
+    <li><strong>实现（Alex / Engineer）</strong>：基于 Spec 在虚拟工作区写一个 Vite + React 18 多文件工程（<code>/package.json</code>、<code>/index.html</code>、<code>/src/main.jsx</code>、<code>/src/App.jsx</code>、<code>/src/styles.css</code>，以及按需拆分的 <code>/src/components/*.jsx</code> 与 hooks），产物写入版本表。</li>
+    <li><strong>验证（Verifier，确定性步骤而非 LLM）</strong>：① <strong>构建</strong>：服务端用真实 <code>vite build</code> 把工程编译成 <code>dist</code> 产物，JSX 语法错、导入不存在、缺入口等编译错误带工程内路径与行号；② <strong>静态检查</strong>：工程结构完整、入口挂载（<code>#root</code> + module 入口 + <code>createRoot</code>）、依赖白名单（只允许 <code>react</code> / <code>react-dom</code> 与相对导入）、数据持久化提示、无外部资源；③ <strong>后端运行时验证</strong>：用 headless Chromium 真实打开预览页（与 iframe 相同的 CSP sandbox），检查页面可加载、已渲染内容、无未捕获异常、无 console.error、点击主按钮无异常；④ 预览页注入脚本兜底捕获用户打开预览后的运行时错误。任一项不过都会带着具体错误触发 Alex 自动修复最多一轮。</li>
+    <li><strong>交付与迭代</strong>：版本卡片 + 预览 iframe + 下一步修改建议；代码面板按文件标签切换查看多个工程文件；支持基于已有版本继续对话修改、回滚到任意版本、导出可运行的 Vite 工程 ZIP。</li>
   </ol>
   <p><code>chat / search / clarify</code> 三类走 Responder 直接回复（联网搜索用 DeepSeek 服务端 <code>deepseek_web_search</code> 工具并附来源），不创建 run。</p>
   <p>run 状态机：<code>queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded</code>，旁路 <code>failed / cancelled / declined</code>；数据库用部分唯一索引保证「一个项目同时只有一个活跃 run」。</p>
@@ -172,8 +172,10 @@
       <tr><td>后端</td><td>FastAPI + asyncio</td><td>SSE 长连接、后台任务、异步 DB/Redis 客户端天然契合；单进程即可承载</td></tr>
       <tr><td>Agent 框架</td><td>deepagents + LangChain + LangGraph + langchain-deepseek</td><td>复用 <code>create_deep_agent</code> 自带的文件工具与结构化输出（<code>ToolStrategy</code>），不自己造工具循环</td></tr>
       <tr><td>模型</td><td>统一 deepseek-flash，<code>reasoning_effort=low</code></td><td>成本与延迟可控；对偶发的函数参数 JSON 尾部脏字符做了 <code>raw_decode</code> 兜底 + 重试</td></tr>
+      <tr><td>生成产物</td><td>Vite 5 + React 18 多文件工程（JSX 组件 + CSS）</td><td>从单文件 HTML 升级为真 React 工程：组件化、可维护，下载的 ZIP 可直接 <code>npm i &amp;&amp; npm run build</code></td></tr>
+      <tr><td>构建</td><td>Node 20 + 预装共享工具链，服务端真实 <code>vite build</code></td><td>共享 <code>node_modules</code>（react / react-dom / vite / @vitejs/plugin-react），不联网、不跑 <code>npm install</code>；单次约 1.5s、产物约 150KB</td></tr>
       <tr><td>运行时验证</td><td>headless Chromium（Playwright）</td><td>静态检查看不到 JS 运行时错误，用真实浏览器把生成页跑一遍才能闭环</td></tr>
-      <tr><td>持久化</td><td>PostgreSQL（项目/消息/run/步骤/事件/版本/生成应用状态）</td><td>事件需要有序回放与去重，关系表 + <code>BIGSERIAL</code> 自增 id 最直接；生成应用的 localStorage 快照同库存放</td></tr>
+      <tr><td>持久化</td><td>PostgreSQL（项目/消息/run/步骤/事件/版本源码/构建产物/生成应用状态）</td><td>事件需要有序回放与去重，关系表 + <code>BIGSERIAL</code> 自增 id 最直接；生成应用的 localStorage 快照同库存放</td></tr>
       <tr><td>实时通道</td><td>Redis Pub/Sub + SSE</td><td>事件先落 PG 再 PUBLISH；SSE 先订阅 → 回放 → 去重，配合 15s 心跳，刷新页面不丢过程</td></tr>
       <tr><td>部署</td><td>nginx + systemd + certbot</td><td>单机部署依赖最少，不引入 Docker / 容器编排；SSE 路径单独关闭缓冲并设长超时</td></tr>
     </tbody>
@@ -183,10 +185,11 @@
   <ul>
     <li><strong>单进程 uvicorn，而不是多 worker</strong>：SSE 订阅依赖进程内 asyncio 队列，靠 Redis Pub/Sub 做跨进程广播。选单进程换取简单与低内存（RSS 约 140MB），代价是执行面无法水平扩展；把这个明确列为后续演进项，而不是假装已经解决。</li>
     <li><strong>事件先落库再广播</strong>：宁可多一次写，也要让「刷新页面 / 打开历史会话」能完整回放过程，并让多实例下的去重有依据。</li>
-    <li><strong>产物限定单文件 <code>index.html</code></strong>：6–8 小时的量级里，把复杂度控制在「可生成、可预览、可回滚」闭环上，而不引入多页路由与前端构建链；预览直接由后端路由提供，响应期注入 localStorage 兼容层与上报脚本，但<strong>不改落库文件</strong>，落库源码保持干净。</li>
+    <li><strong>生成产物是多文件 React 工程（Vite 5 + React 18），而不是单文件 HTML</strong>：Alex 在虚拟工作区写 <code>/package.json</code>、<code>/index.html</code>（<code>#root</code> + module 入口）、<code>/src/main.jsx</code>（<code>createRoot</code>）、<code>/src/App.jsx</code>、<code>/src/styles.css</code> 和按需拆分的 <code>/src/components/*.jsx</code>；服务端用真实 <code>vite build</code> 编译（<code>base: './'</code> 适配 <code>/preview</code> 子路径），<strong>源码存 <code>versions.files</code>、构建产物存 <code>versions.bundle</code></strong>；预览由后端路由服务构建产物，响应期注入 localStorage 兼容层与上报脚本，不改落库文件。放弃的是「零构建、单文件」的简单性，换来真正的 React（JSX）工程与下载即可运行的源码。</li>
+    <li><strong>依赖白名单：只允许 <code>react</code> / <code>react-dom</code></strong>：共享工具链只预装这两个运行库 + vite / @vitejs/plugin-react，不引入 Tailwind、路由、UI 库等额外依赖；既保证离线构建稳定与体积可控，也让「依赖白名单」成为确定性校验项。代价是样式用原生 CSS、图标用内联 SVG。</li>
     <li><strong>数据持久化走「预览内置兼容层」而不是解除沙箱</strong>：生成页用 localStorage 保存待办 / 购物车 / 进度等状态，但沙箱 iframe（opaque origin）里原生 localStorage 会抛 SecurityError。做法是在页面脚本之前用 <code>Object.defineProperty</code> 接管 <code>window.localStorage</code>：初始值来自服务端按项目保存的快照（<code>project_storage</code>），写入经 <code>postMessage</code> 回主站防抖回写 <code>/api/projects/{id}/storage</code>。不开放 <code>allow-same-origin</code>，生成代码拿不到主站同源权限。</li>
     <li><strong>不做登录与多租户</strong>：题目要求「无需注册功能」，且裸页面更适合演示；相应地不做鉴权/限流，DeepSeek 额度消耗由自己承担。</li>
-    <li><strong>运行时验证：后端 headless Chromium 实测，预览上报做兜底</strong>：<em>静态正则只能看文本；现在静态通过后由后端用 headless Chromium 打开预览 URL（与 iframe 相同的 CSP sandbox），实测加载 / 渲染 / 异常 / 控制台 / 点击交互，失败直接进修复链路。预览页 onerror 上报保留为兜底（并忽略浏览器扩展如 MetaMask 的报错，避免误触发修复白白多生成一个版本）。Playwright 不可用时该步骤自动降级跳过，不影响主流程。</em></li>
+    <li><strong>运行时验证：后端 headless Chromium 实测，预览上报做兜底</strong>：<em>静态正则只能看文本；现在构建与静态通过后由后端用 headless Chromium 打开预览 URL（CSP sandbox 与 iframe 一致），实测加载 / React 渲染 / 异常 / 控制台 / 点击交互，失败直接进修复链路。预览页 onerror 上报保留为兜底（并忽略浏览器扩展如 MetaMask 的报错，避免误触发修复白白多生成一个版本）。Playwright 不可用时该步骤自动降级跳过，不影响主流程。</em></li>
     <li><strong>统一模型 + 确定性 Verifier</strong>：不把校验再交给一次 LLM 调用，减少不确定性、延迟与成本；建议生成、修复等旁路都设为异步且带超时，不阻塞主流程。</li>
     <li><strong>审批不可绕过、取消不可写版本</strong>：<code>_create_version</code> 在事务内对 run 加 <code>FOR UPDATE</code> 再检查状态，<code>cancelled</code> 时返回空；运行时错误上报也会校验「当前 active 版本是否由该 run 产出」，过期上报按 <code>stale-version</code> 忽略，避免旧预览页把新版本带偏。</li>
   </ul>
@@ -194,8 +197,9 @@
   <h3>4. 可靠性与体验上的几个设计点</h3>
   <ul>
     <li><strong>重启可恢复</strong>：Redis 实例心跳（<code>atoms:instance:*</code>，值带 host + pid，5s 心跳 / 20s 过期）+ run 归属（<code>atoms:runowner:*</code>）；本机实例按 PID 校验存活，SIGKILL 残留心跳不会被误判；启动时只收尾「归属实例已失联」的 run，轮次锁清理也按实例存活判断，避免多实例互相误杀。systemd 用 <code>KillSignal=SIGINT</code> + <code>--timeout-graceful-shutdown 3</code>，SSE 长连接不再拖到超时被 SIGKILL。</li>
+    <li><strong>构建资源可控</strong>：同时只跑一个 <code>vite build</code>（进程内信号量），子进程 <code>NODE_OPTIONS=--max-old-space-size=384</code>、默认 75s 超时，临时目录用完即删；构建错误把临时路径替换成工程内相对路径（<code>src/App.jsx:21:3</code>）再交给 Alex，避免泄露服务器路径。</li>
     <li><strong>锁</strong>：项目级 run 锁（TTL 1800s）与轮次锁（600s）分别约束「同一时刻一个活跃 run」与「同一时刻一个对话轮次」；turn 锁值带实例前缀，删除会话时释放等待中的 run 锁。</li>
-    <li><strong>前端韧性</strong>：失败卡片可用同一句指令重试、失败轮次一键重发、剪贴板在 HTTP 非安全上下文下三级降级、移动端 ≤860px 自动收起侧栏；消息队列在前端串行接力（不持久化，刷新即清空，这一点如实标注为边界）。</li>
+    <li><strong>前端韧性</strong>：失败卡片可用同一句指令重试、失败轮次一键重发、剪贴板在 HTTP 非安全上下文下三级降级、移动端 ≤860px 自动收起侧栏；代码面板按文件标签切换（<code>index.html</code> / <code>src/main.jsx</code> / <code>src/App.jsx</code> / <code>src/components/*.jsx</code> / <code>package.json</code> / <code>vite.config.js</code>）；消息队列在前端串行接力（不持久化，刷新即清空，这一点如实标注为边界）。</li>
   </ul>
 
   <hr />
@@ -204,18 +208,20 @@
 
   <h3>已实现</h3>
   <ul>
-    <li><strong>核心闭环</strong>：一句话 → 路由 → 规划/Spec → 人工批准 → 生成 → 静态校验 + 后端运行验证 → 自动修复（1 轮）→ 版本 → 实时预览 → 多轮修改 → 回滚，全部走真实后端，无 Mock 引擎或示例模板。</li>
-    <li><strong>可观测过程</strong>：run 状态机、步骤卡片、token 用量与耗时、SSE 实时事件流（先订阅→回放→去重）、15s 心跳。</li>
+    <li><strong>核心闭环</strong>：一句话 → 路由 → 规划/Spec → 人工批准 → 生成多文件 React 工程 → Vite 构建 → 静态校验 + 后端运行验证 → 自动修复（1 轮）→ 版本 → 实时预览 → 多轮修改 → 回滚，全部走真实后端，无 Mock 引擎或示例模板。</li>
+    <li><strong>可观测过程</strong>：run 状态机、步骤卡片（规划 / 编码 / 构建 / 静态校验 / 运行验证 / 自动修复）、token 用量与耗时、SSE 实时事件流（先订阅→回放→去重）、15s 心跳。</li>
     <li><strong>Agent 分工</strong>：Router / Mike / Alex / Verifier / Responder / Suggester，含联网搜索并附来源、版本完成后的下一步修改建议。</li>
+    <li><strong>工程化产物</strong>：Vite 5 + React 18 多文件工程，按区块拆组件与自定义 hooks；服务端真实 <code>vite build</code> 打包；下载 ZIP 含 <code>package.json</code> / <code>vite.config.js</code> / <code>src/**</code>，可直接 <code>npm install &amp;&amp; npm run build</code>。</li>
     <li><strong>延展能力</strong>：位置确认卡片（浏览器精确定位 + IP 城市估算 + 手输城市）、意图澄清、失败重试、剪贴板降级、移动端适配。</li>
     <li><strong>数据持久化</strong>：生成页通过 localStorage 保存的数据（待办 / 购物车 / 进度等）由预览内置兼容层托管、按项目落库，刷新页面 / 重开工作台后恢复。</li>
-    <li><strong>工程质量</strong>：PG 建表随启动自动执行、参数化查询、依赖精确锁版本、CORS 白名单、<code>/health</code> 健康检查、事件查询参数校验、部署配置入库（<code>deploy/</code>）。</li>
+    <li><strong>工程质量</strong>：PG 建表随启动自动执行、参数化查询、依赖精确锁版本、CORS 白名单、<code>/health</code> 健康检查、事件查询参数校验、部署配置入库（<code>deploy/</code>）、旧版单文件版本向后兼容预览。</li>
     <li><strong>线上部署</strong>：HTTPS 证书自动续期，SSE 路径关闭 nginx 缓冲并设长超时；<code>KillSignal=SIGINT</code> 保证优雅退出触发心跳注销与锁释放。</li>
   </ul>
 
   <h3>未实现 / 已知边界</h3>
   <ul>
-    <li>生成产物限定单文件 <code>index.html</code>（原生 JS，无 React 等框架工程与构建步骤），无多页路由。</li>
+    <li>生成产物是<strong>单页</strong>（单个 <code>index.html</code> 入口）的 Vite + React 工程，无多页路由；依赖只允许 <code>react</code> / <code>react-dom</code>（不支持引入其它 npm 包、TypeScript、Tailwind 等需要额外构建插件的方案）。</li>
+    <li>构建在共享工具链上离线执行（不跑用户自定义构建脚本、不做 <code>npm install</code>）；Node / 工具链未安装时构建步骤自动降级跳过。</li>
     <li>运行时验证为「加载 + 渲染 + 异常捕获 + 单个主按钮点击探测」，不是完整交互用例回放；数据持久化为项目级 localStorage 快照（≤100 键 / ≤64KB），无登录体系、不跨设备同步。</li>
     <li>尚未做登录与多租户隔离；题目要求无需注册，故未做鉴权与限流。</li>
     <li>消息队列仅在前端串行接力：不持久化（刷新/切换会话后清空），不能并发插话或「立即发送」抢占正在跑的任务，需要抢占得先「停止」当前生成。</li>
@@ -225,7 +231,7 @@
   </ul>
 
   <h3>线上自测结果</h3>
-  <p>在公网 <a href="https://atoms.stargaze.com.cn">https://atoms.stargaze.com.cn</a> 完成端到端冒烟：发一条生成待办的指令 → 路由判定 build → Mike 产出计划与 Spec → 批准 → Alex 生成 → Verifier 静态校验通过 → 后端 headless Chromium 运行验证 5 项通过（HTTP 200 / 渲染 106 字 · 3 个可交互元素 / 0 异常 / 0 条 console.error / 点击「添加」无异常）→ 产出 v1 与修改建议 → 预览 iframe 正常渲染；另验证数据持久化闭环：待办页新增条目 → 回写 <code>project_storage</code> → 重载整个页面后数据恢复并重新渲染；SSE 事件经 nginx 实时到达（无缓冲）；<code>/health</code> 全绿。</p>
+  <p>在公网 <a href="https://atoms.stargaze.com.cn">https://atoms.stargaze.com.cn</a> 完成端到端冒烟：发一条生成待办应用的指令 → 路由判定 build → Mike 产出计划与 Spec → 批准 → Alex 生成 11 个源文件（5 个组件 + 1 个 hooks，16.5 KB）→ 构建（<code>vite build</code> 1.5s，3 个产物共 150.7 KB）→ 静态校验 5 项通过 → 后端 headless Chromium 运行验证 5 项通过（HTTP 200 / 渲染 112 字 · 6 个可交互元素 / 0 异常 / 0 条 console.error / 点击筛选按钮无异常）→ 产出 v1 与修改建议 → 预览 iframe 正常渲染 React 页面；随后发送修改指令验证多轮修改（<code>ls</code> / <code>read_file</code> → <code>edit_file</code> 修改 <code>Header.jsx</code> 与 <code>App.jsx</code> → 构建 1.4s → 校验通过 → 产出 v2，10 个源文件保持不变）；另验证数据持久化闭环（待办页新增条目 → 回写 <code>project_storage</code> → 重载后恢复）、旧版单文件版本兼容预览、下载 ZIP 为完整 Vite 工程；SSE 事件经 nginx 实时到达（无缓冲）；<code>/health</code> 全绿。</p>
 
   <hr />
 
@@ -233,15 +239,15 @@
   <table>
     <thead><tr><th>优先级</th><th>方向</th><th>判断理由</th></tr></thead>
     <tbody>
-      <tr><td><span class="pill p0">P0</span></td><td>生成产物工程化：真 React 工程产物（JSX + 组件化 + 构建链、多文件）</td><td>当前是单文件 HTML + 原生 JS；这是「演示友好」到「可扩展产品原型」的分水岭</td></tr>
-      <tr><td><span class="pill p1">P1</span></td><td>运行时验证进阶：多步交互用例回放、可复现验收报告</td><td>已具备加载 / 渲染 / 异常 / 单按钮点击探测，进一步覆盖完整交互流程</td></tr>
+      <tr><td><span class="pill p0">P0</span></td><td>产物生态扩展：受控依赖白名单 + 预装工具链扩充，支持 TypeScript / Tailwind 等构建插件</td><td>当前已是 Vite + React 18 多文件工程，但只放行 react / react-dom；放开受控依赖与构建插件后，复杂应用才不受限</td></tr>
+      <tr><td><span class="pill p1">P1</span></td><td>运行时验证进阶：多步交互用例回放、可复现验收报告</td><td>已具备构建 / 加载 / 渲染 / 异常 / 单按钮点击探测，进一步覆盖完整交互流程</td></tr>
       <tr><td><span class="pill p1">P1</span></td><td>消息队列服务端化：持久化、并发插话与抢占（先停后发 → 可插队）</td><td>当前串行接力是体验上最容易感知的「不像 Atoms」之处，且与后端一个项目一轮次的约束配套设计</td></tr>
       <tr><td><span class="pill p1">P1</span></td><td>执行面独立 Worker + Redis Streams，把 SSE 订阅与生成执行解耦</td><td>解除单进程限制，是「完成度 → 可规模化」的必经步骤；架构文档已给出演进路径，实现成本较高故排 P1</td></tr>
       <tr><td><span class="pill p2">P2</span></td><td>登录 / 多租户隔离、鉴权与限流（生成应用持久化升级为每用户数据空间）</td><td>演示场景明确说无需注册，属于产品化而非笔试范围，优先级最低</td></tr>
       <tr><td><span class="pill p2">P2</span></td><td>对象存储 + 沙箱池、版本产物 CDN 化、成本与用量看板</td><td>规模上来之后才产生价值，当前投入产出比低</td></tr>
     </tbody>
   </table>
-  <p>优先级判断的逻辑：<strong>先补「产物上限」（真 React 工程）与「验收深度」（交互回放），再做「交互并发」与「执行面解耦」（决定能不能规模化），最后才是账号体系与基础设施产品化</strong>。</p>
+  <p>优先级判断的逻辑：<strong>先补「产物上限」（受控依赖生态与构建插件）与「验收深度」（交互回放），再做「交互并发」与「执行面解耦」（决定能不能规模化），最后才是账号体系与基础设施产品化</strong>。</p>
 </div>
 
 </body>

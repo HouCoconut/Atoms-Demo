@@ -62,6 +62,35 @@ apt-get install -y libxkbcommon0 libgbm1 libnss3 libnspr4 libatk1.0-0 libatk-bri
 
 `deploy/atoms.service` 已设置 `Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`；`config.py` 另有一层目录兜底。
 
+### 构建工具链（Vite + React 工程）
+
+生成产物是**多文件 Vite + React 18 工程**，`Verifier` 的第一层「构建」会用真实 `vite build` 把它编译成 `dist` 再预览。
+需要 Node 18+（实测 v20.18.1）和一份**预装好依赖的共享工具链**（不联网、不跑 `npm install`）：
+
+```bash
+# Node 20（解压到 /opt/node 并软链到 /usr/local/bin）
+curl -fsSL -o /tmp/node.tar.xz https://cdn.npmmirror.com/binaries/node/v20.18.1/node-v20.18.1-linux-x64.tar.xz
+mkdir -p /opt/node && tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1
+ln -sf /opt/node/bin/node /usr/local/bin/node
+ln -sf /opt/node/bin/npm /usr/local/bin/npm
+
+# 共享工具链（构建时只软链其中的 node_modules）
+mkdir -p /opt/atoms/react-toolchain && cd /opt/atoms/react-toolchain
+cat > package.json <<'EOF'
+{
+  "name": "atoms-react-toolchain", "private": true, "version": "1.0.0",
+  "dependencies": { "react": "18.3.1", "react-dom": "18.3.1" },
+  "devDependencies": { "@vitejs/plugin-react": "4.3.4", "vite": "5.4.11" }
+}
+EOF
+npm install --registry=https://registry.npmmirror.com --no-audit --no-fund
+chmod -R a+rX /opt/atoms/react-toolchain
+```
+
+- 运行用户 `atoms` 需要能读工具链、能写 `/tmp/atoms-build`（构建临时目录，结束即删）。
+- `deploy/atoms.service` 内存限制相关：同时只跑一个 `vite build`（进程内信号量），子进程 `NODE_OPTIONS=--max-old-space-size=384`，默认超时 75s（`ATOMS_BUILD_TIMEOUT_S`）；实测一次构建约 1.5s、产物约 150KB。
+- 未安装 Node / 工具链时构建步骤自动降级为「跳过」（与 Playwright 同策略），不影响服务启动。
+
 ```bash
 chmod 600 /opt/atoms/backend/.env
 chown -R atoms:atoms /opt/atoms/backend /opt/atoms/venv

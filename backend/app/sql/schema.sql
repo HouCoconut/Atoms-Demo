@@ -79,6 +79,9 @@ CREATE TABLE IF NOT EXISTS versions (
 );
 ALTER TABLE versions ADD COLUMN IF NOT EXISTS run_id UUID;
 ALTER TABLE versions ADD COLUMN IF NOT EXISTS suggestion TEXT NOT NULL DEFAULT '';  -- 模型生成的下一步修改建议（≤30 字）
+-- 构建产物（Vite 构建 dist）：{"index.html": "...", "assets/index-xxx.js": "...", "assets/index-xxx.css": "..."}
+-- 预览路由优先服务这里的产物；旧版单文件 HTML 版本该列为空，回退到 files。
+ALTER TABLE versions ADD COLUMN IF NOT EXISTS bundle JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_versions_run ON versions(run_id);
 
 -- 生成应用的持久化状态（预览内置 localStorage 兼容层 → 主站回写这里）：按项目保存，换版本 / 刷新工作台后恢复

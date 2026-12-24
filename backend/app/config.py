@@ -50,6 +50,11 @@ class Settings:
     redis_prefix: str = "atoms:"
     # 后端自访问地址（运行时验证用 headless Chromium 打开预览 URL）
     self_base_url: str = "http://127.0.0.1:8000"
+    # React 工程构建（Vite）：Node 可执行文件、共享工具链（react / react-dom / vite / @vitejs/plugin-react）、临时目录、超时
+    node_bin: str = "node"
+    react_toolchain_dir: str = "/opt/atoms/react-toolchain"
+    build_tmp_dir: str = "/tmp/atoms-build"
+    build_timeout_s: float = 75.0
 
 
 @lru_cache(maxsize=1)
@@ -85,4 +90,8 @@ def get_settings() -> Settings:
         redis_db=int(os.getenv("REDIS_DB", "0")),
         redis_prefix=os.getenv("REDIS_PREFIX", "atoms:"),
         self_base_url=os.getenv("ATOMS_SELF_BASE_URL", "http://127.0.0.1:8000"),
+        node_bin=os.getenv("ATOMS_NODE_BIN", "node"),
+        react_toolchain_dir=os.getenv("ATOMS_REACT_TOOLCHAIN", "/opt/atoms/react-toolchain"),
+        build_tmp_dir=os.getenv("ATOMS_BUILD_TMP", "/tmp/atoms-build"),
+        build_timeout_s=float(os.getenv("ATOMS_BUILD_TIMEOUT_S", "75")),
     )

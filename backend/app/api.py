@@ -57,6 +57,16 @@ _MAX_STORAGE_VALUE = 8192
 _MAX_STORAGE_BYTES = 64 * 1024
 _HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.I)
 
+# 新版 React 工程版本构建失败（bundle 为空）时的占位预览页：明确告知原因，而不是 404 空白
+_BUILD_FAILED_PAGE = (
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" /><meta name=\"viewport\" "
+    "content=\"width=device-width, initial-scale=1.0\" /><title>暂无预览</title><style>"
+    "html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#0f1117;color:#c9d1e2;"
+    "font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;text-align:center;padding:24px}"
+    "b{display:block;font-size:15px;margin-bottom:8px;color:#e6ebf5}span{font-size:12.5px;color:#8791a6}</style>"
+    "</head><body><div><b>该版本构建未通过，暂无预览</b><span>可在右侧代码面板查看源码，或继续发送消息让 Alex 修复</span></div></body></html>"
+)
+
 
 class ProjectCreate(BaseModel):
     name: str | None = Field(default=None, max_length=60)
@@ -388,18 +398,46 @@ async def download_version(version_id: uuid.UUID) -> Response:
 
 @preview_router.get("/preview/{project_id}/{version_id}/{path:path}")
 async def preview_file(project_id: uuid.UUID, version_id: uuid.UUID, path: str = "") -> Response:
-    """按版本提供产物文件；HTML 注入运行时错误上报脚本（仅响应期注入，不落库）。"""
+    """按版本提供产物文件。
+
+    - 新版多文件 React 工程版本：服务的是 Vite 构建产物（versions.bundle：index.html + assets/*.js|css）；
+    - 旧版单文件 HTML 版本（bundle 为空）：回退到 versions.files；
+    - HTML 响应期注入 localStorage 兼容层与运行时错误上报脚本（不落库，下载/导出的源码保持干净）。
+    """
     try:
         version = await svc.get_version(version_id)
-        files = await svc.get_version_files(version_id)
+        bundle = await svc.get_version_bundle(version_id)
+        source_files = await svc.get_version_files(version_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=404, detail="版本不存在") from exc
     if version["project_id"] != str(project_id):
         raise HTTPException(status_code=404, detail="版本不属于该项目")
     name = (path or "index.html").lstrip("/")
-    content = files.get(name)
-    if content is None:
-        raise HTTPException(status_code=404, detail=f"文件不存在：{name}")
+    is_react_source = any(k in source_files for k in ("src/main.jsx", "src/App.jsx"))
+
+    # CSP sandbox：即使在新窗口直接打开预览，页面也被放进独立的不透明源，不能带着应用同源身份调用 /api。
+    # Access-Control-Allow-Origin: *：不透明源的 module script / crossorigin 样式请求会带 Origin: null，
+    # 需要放开 CORS 才能加载 ./assets/*.js|css（产物本身是公开静态文件，且已被 sandbox 隔离）。
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups",
+        "Access-Control-Allow-Origin": "*",
+    }
+
+    if bundle:
+        content = bundle.get(name)
+        if content is None:
+            raise HTTPException(status_code=404, detail=f"文件不存在：{name}")
+    elif is_react_source:
+        if name in ("index.html", "index.htm"):
+            return Response(content=_BUILD_FAILED_PAGE, media_type="text/html; charset=utf-8", headers=headers)
+        raise HTTPException(status_code=404, detail=f"文件不存在（构建产物不可用）：{name}")
+    else:
+        content = source_files.get(name)
+        if content is None:
+            raise HTTPException(status_code=404, detail=f"文件不存在：{name}")
+
     if name.lower().endswith((".html", ".htm")):
         # 先注入 localStorage 兼容层（含项目持久化快照），再在 </body> 前注入运行时错误上报脚本
         content = _inject_storage_shim(content, await _load_storage(project_id))
@@ -408,14 +446,6 @@ async def preview_file(project_id: uuid.UUID, version_id: uuid.UUID, path: str =
         content = (content[:idx] + _PREVIEW_REPORTER + content[idx:]) if idx != -1 else content + _PREVIEW_REPORTER
     ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
     media = _MEDIA_TYPES.get(ext, "application/octet-stream")
-    # CSP sandbox：即使在新窗口直接打开预览，页面也被放进独立的不透明源，不能带着应用同源身份调用 /api
-    headers = {
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups",
-    }
-    if isinstance(content, str):
-        return Response(content=content, media_type=media, headers=headers)
     return Response(content=content, media_type=media, headers=headers)
 
 

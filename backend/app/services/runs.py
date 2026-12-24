@@ -32,6 +32,7 @@ from ..cache import (
 from ..config import get_settings
 from ..db import pool, row_to_dict
 from ..schemas import AlexRequest, MikePlanRequest, RuntimeErrorReport
+from .builder import build_project
 from .runtime_check import runtime_check
 from .verifier import check_lines, verify_files
 
@@ -152,14 +153,31 @@ async def active_run_ids() -> set[str]:
 # ---------------- 版本 ----------------
 
 def version_payload(row: dict[str, Any]) -> dict:
-    """把 versions 行整理成 API / SSE 统一的版本结构（含 html）。"""
+    """把 versions 行整理成 API / SSE 统一的版本结构。
+
+    files 是 React 工程源码（index.html / src/**.jsx / src/styles.css / package.json …）；
+    bundle 是 Vite 构建产物（dist：index.html + assets/*.js|css），预览服务的是它。
+    旧版单文件 HTML 版本的 bundle 为空，预览回退到 files。
+    """
     files = row.get("files") or {}
     if isinstance(files, str):
         try:
             files = json.loads(files)
         except ValueError:
             files = {}
-    html = files.get("index.html", "") if isinstance(files, dict) else ""
+    if not isinstance(files, dict):
+        files = {}
+    bundle = row.get("bundle") or {}
+    if isinstance(bundle, str):
+        try:
+            bundle = json.loads(bundle)
+        except ValueError:
+            bundle = {}
+    if not isinstance(bundle, dict):
+        bundle = {}
+    html = files.get("index.html", "")
+    src_size = len(html.encode("utf-8"))
+    bundle_size = sum(len(v.encode("utf-8")) for v in bundle.values() if isinstance(v, str))
     return {
         "id": str(row["id"]),
         "project_id": str(row["project_id"]),
@@ -168,8 +186,12 @@ def version_payload(row: dict[str, Any]) -> dict:
         "summary": row.get("summary") or "",
         "suggestion": row.get("suggestion") or "",
         "html": html,
-        "size": len(html.encode("utf-8")),
-        "file_names": sorted(files.keys()) if isinstance(files, dict) else [],
+        "files": files,
+        "built": bool(bundle),
+        "bundle_files": sorted(bundle.keys()),
+        "size": bundle_size or src_size,
+        "source_size": src_size,
+        "file_names": sorted(files.keys()),
         "parent_version_id": str(row["parent_version_id"]) if row.get("parent_version_id") else None,
         "run_id": str(row["run_id"]) if row.get("run_id") else None,
         "created_at": row["created_at"],
@@ -526,7 +548,14 @@ async def get_run(run_id: uuid.UUID) -> dict:
 
 # ---------------- 生成 / 校验 / 修复 ----------------
 
-async def _create_version(project_id: uuid.UUID, run_id: uuid.UUID, files: dict[str, str], summary: str, parent_id: uuid.UUID | str | None) -> dict | None:
+async def _create_version(
+    project_id: uuid.UUID,
+    run_id: uuid.UUID,
+    files: dict[str, str],
+    summary: str,
+    parent_id: uuid.UUID | str | None,
+    bundle: dict[str, str] | None = None,
+) -> dict | None:
     """写入不可变版本；若该 run 在落库瞬间已被取消则返回 None（不产生版本、不改 active_version）。"""
     vid = uuid.uuid4()
     parent_uuid = uuid.UUID(str(parent_id)) if parent_id else None
@@ -538,9 +567,9 @@ async def _create_version(project_id: uuid.UUID, run_id: uuid.UUID, files: dict[
             await conn.execute("SELECT id FROM projects WHERE id = $1 FOR UPDATE", project_id)  # 同项目版本号串行
             number = await conn.fetchval("SELECT COALESCE(MAX(number), 0) + 1 FROM versions WHERE project_id = $1", project_id)
             row = await conn.fetchrow(
-                "INSERT INTO versions (id, project_id, number, label, summary, files, parent_version_id, run_id) "
-                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
-                vid, project_id, number, f"v{number}", summary.strip()[:80] or f"v{number}", files, parent_uuid, run_id,
+                "INSERT INTO versions (id, project_id, number, label, summary, files, bundle, parent_version_id, run_id) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
+                vid, project_id, number, f"v{number}", summary.strip()[:80] or f"v{number}", files, bundle or {}, parent_uuid, run_id,
             )
             await conn.execute("UPDATE projects SET active_version_id = $2 WHERE id = $1", project_id, vid)
     return row_to_dict(row)
@@ -640,12 +669,19 @@ async def _generate_suggestion(project_id: uuid.UUID, version_id: uuid.UUID | No
             except ValueError:
                 files = {}
         html = files.get("index.html", "") if isinstance(files, dict) else ""
+        app_src = ""
+        if isinstance(files, dict):
+            app_src = "\n\n".join(
+                f"// {name}\n{content}"
+                for name, content in sorted(files.items())
+                if isinstance(content, str) and name.endswith((".jsx", ".html", ".css"))
+            )
         history = [f"{r['role']}: {r['content']}" for r in reversed(rows)]
         goal = next((r["content"] for r in rows if r["role"] == "user"), "")
         text = await suggest_next_step(
             project_name=proj["name"],
             summary=ver["summary"],
-            html=html,
+            html=app_src or html,
             history=history,
             goal=goal,
         )
@@ -686,12 +722,31 @@ async def _is_cancelled(run_id: uuid.UUID) -> bool:
 
 
 def _tool_lines(tool_calls: list[str]) -> list[str]:
+    """Alex 的工具调用明细（alex.py 里已整理成 write_file("src/App.jsx") 这类形式），去重并限制条数。"""
     seen: list[str] = []
     for tc in tool_calls:
-        line = f'{tc}("/index.html")' if tc in ("read_file", "write_file", "edit_file") else f"{tc}()"
+        line = tc if "(" in tc else f"{tc}()"
         if line not in seen:
             seen.append(line)
     return seen[:6]
+
+
+async def _run_build(run_id: uuid.UUID, project_id: uuid.UUID, files: dict[str, str]) -> dict:
+    """构建步骤：把多文件 React 工程用 Vite 编译成 dist 产物（独立步骤卡片，失败可定位到具体文件/行）。"""
+    step = await _start_step(run_id, project_id, "verifier", "构建 React 工程（Vite 打包）")
+    report = await build_project(files)
+    await _finish_step(
+        uuid.UUID(step["id"]), run_id, project_id, "done" if report["passed"] else "failed", report["detail"]
+    )
+    await emit_event(
+        project_id, run_id, "build.result",
+        {"passed": report["passed"], "checks": report["checks"], "errors": report["errors"], "stats": report.get("stats", {})},
+    )
+    return report
+
+
+def _files_kb(files: dict[str, str]) -> float:
+    return round(sum(len(v.encode("utf-8")) for v in files.values() if isinstance(v, str)) / 1024, 1)
 
 
 async def _run_verifier(
@@ -701,20 +756,31 @@ async def _run_verifier(
     title: str,
     round_no: int,
     version_id: uuid.UUID | None = None,
+    build: dict | None = None,
 ) -> dict:
-    """Verifier 校验步骤：静态检查 + 通过后用 headless Chromium 做后端运行时验证。
+    """Verifier 校验步骤：静态校验 + 构建通过后用 headless Chromium 做后端运行时验证。
 
-    返回合并后的 report（checks / errors / passed），并已发出 step / verify.result 事件。
-    静态检查不通过时不跑运行时验证（页面本身已不合法）。
+    build 为该版本的构建报告（builder.build_project 的返回值）：构建失败时不执行运行时验证，
+    构建错误与静态错误合并后交给 Alex 自动修复。返回合并后的 report（checks / errors / passed）。
     """
     step = await _start_step(run_id, project_id, "verifier", title)
     report = verify_files(files)
     detail = check_lines(report)
+    build_passed = build is None or bool(build.get("passed"))
     if not report["passed"]:
         detail.append("运行时验证：静态检查未通过，未执行")
+    elif not build_passed:
+        detail.append("运行时验证：构建未通过，未执行")
     await _finish_step(uuid.UUID(step["id"]), run_id, project_id, "done" if report["passed"] else "failed", detail)
 
-    if report["passed"] and version_id is not None:
+    checks = list(report["checks"])
+    errors = list(report["errors"])
+    if build is not None:
+        checks = list(build.get("checks", [])) + checks
+        errors = list(build.get("errors", [])) + errors
+    passed = not errors
+
+    if passed and version_id is not None:
         runtime_step = await _start_step(run_id, project_id, "verifier", "后端运行验证（headless Chromium）")
         base = get_settings().self_base_url.rstrip("/")
         url = f"{base}/preview/{project_id}/{version_id}/index.html"
@@ -722,14 +788,14 @@ async def _run_verifier(
         await _finish_step(
             uuid.UUID(runtime_step["id"]), run_id, project_id, "done" if rt["passed"] else "failed", rt["detail"]
         )
-        report["checks"].extend(rt["checks"])
-        report["errors"].extend(rt["errors"])
-        report["passed"] = report["passed"] and rt["passed"]
+        checks.extend(rt["checks"])
+        errors.extend(rt["errors"])
+        passed = passed and rt["passed"]
     await emit_event(
         project_id, run_id, "verify.result",
-        {"round": round_no, "passed": report["passed"], "checks": report["checks"], "errors": report["errors"]},
+        {"round": round_no, "passed": passed, "checks": checks, "errors": errors},
     )
-    return report
+    return {"passed": passed, "checks": checks, "errors": errors}
 
 
 async def execute_generation_run(run_id: uuid.UUID) -> None:
@@ -761,7 +827,7 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
 
         kind = "create" if intent == "create" else "modify"
         await emit_event(project_id, run_id, "run.status", {"status": "running", "intent": intent})
-        step = await _start_step(run_id, project_id, "alex", "编写页面并写入 index.html" if kind == "create" else "读取当前版本并应用修改")
+        step = await _start_step(run_id, project_id, "alex", "编写 React 工程（多文件组件）" if kind == "create" else "读取当前工程并应用修改")
         step_id = uuid.UUID(step["id"])
 
         result = await run_alex(
@@ -774,24 +840,32 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
         if await _is_cancelled(run_id):
             await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
             return
-
-        version = await _create_version(project_id, run_id, result.files, result.summary, cur_id)
-        if version is None:  # 写库瞬间已被取消：不产出版本
-            await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
-            return
-        kb = round(len(result.files.get("index.html", "").encode("utf-8")) / 1024, 1)
-        detail = _tool_lines(result.meta.tool_calls) + [
-            f"已生成 {version['label']} · {kb} KB",
-            f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
-        ]
-        await _finish_step(step_id, run_id, project_id, "done", detail)
+        await _finish_step(
+            step_id, run_id, project_id, "done",
+            _tool_lines(result.meta.tool_calls) + [
+                f"已写入 {len(result.files)} 个源文件 · {_files_kb(result.files)} KB，开始构建",
+                f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
+            ],
+        )
         step_id = None
+
+        # 构建：把多文件 React 工程用 Vite 编译成 dist 产物（失败会带着编译错误进修复链路）
+        build = await _run_build(run_id, project_id, result.files)
+        files = build.get("files") or result.files
+        artifacts = build.get("artifacts") or {}
+        if await _is_cancelled(run_id):
+            return
+
+        version = await _create_version(project_id, run_id, files, result.summary, cur_id, bundle=artifacts)
+        if version is None:  # 写库瞬间已被取消：不产出版本
+            return
         await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
 
         if not await _transition_to_verifying(run_id, project_id):
             return  # 已被取消
         report = await _run_verifier(
-            run_id, project_id, result.files, "静态校验（结构 / 脚本 / 样式 / 资源）", round_no=1, version_id=version["id"]
+            run_id, project_id, files, "静态校验（工程结构 / 入口 / 依赖 / 持久化）", round_no=1,
+            version_id=version["id"], build=build,
         )
         if report["passed"]:
             await _mark_succeeded(run_id, project_id, version["id"])
@@ -800,7 +874,7 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
         # 静态检查未通过：自动进入修复（≤ repair_max_rounds 轮）
         max_rounds = get_settings().repair_max_rounds
         if max_rounds <= 0:
-            await _mark_failed(run_id, project_id, "；".join(report["errors"]) or "Verifier 静态检查未通过")
+            await _mark_failed(run_id, project_id, "；".join(report["errors"]) or "Verifier 校验未通过")
             return
         async with pool().acquire() as conn:
             moved = await conn.fetchrow(
@@ -878,31 +952,37 @@ async def _repair_loop(
         if await _is_cancelled(run_id):
             await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
             return
+        await _finish_step(
+            step_id, run_id, project_id, "done",
+            [e[:120] for e in errors[:3]] + _tool_lines(result.meta.tool_calls) + [
+                f"已写入 {len(result.files)} 个源文件 · {_files_kb(result.files)} KB，开始重新构建",
+                f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
+            ],
+        )
+        step_id = None
+
+        build = await _run_build(run_id, project_id, result.files)
+        files = build.get("files") or result.files
+        artifacts = build.get("artifacts") or {}
+        if await _is_cancelled(run_id):
+            return
 
         version = await _create_version(
-            project_id, run_id, result.files, result.summary, (prev_version or {}).get("id")
+            project_id, run_id, files, result.summary, (prev_version or {}).get("id"), bundle=artifacts
         )
         if version is None:  # 写库瞬间已被取消：不产出版本
-            await _finish_step(step_id, run_id, project_id, "failed", ["用户已停止"])
             return
-        kb = round(len(result.files.get("index.html", "").encode("utf-8")) / 1024, 1)
-        detail = [e[:120] for e in errors[:3]] + _tool_lines(result.meta.tool_calls) + [
-            f"已写入 {version['label']} · {kb} KB，准备重新校验",
-            f"模型 {result.meta.model} · {result.meta.elapsed_ms}ms · in {result.meta.input_tokens} / out {result.meta.output_tokens} tokens",
-        ]
-        await _finish_step(step_id, run_id, project_id, "done", detail)
-        step_id = None
         await emit_event(project_id, run_id, "card.version", {"version": version_payload(version)})
 
         if not await _transition_to_verifying(run_id, project_id, round=round_no + 1):
             return  # 已被取消
         report = await _run_verifier(
-            run_id, project_id, result.files, "二次校验", round_no=round_no + 1, version_id=version["id"]
+            run_id, project_id, files, "二次校验", round_no=round_no + 1, version_id=version["id"], build=build
         )
         if report["passed"]:
             await _mark_succeeded(run_id, project_id, version["id"])
         else:
-            await _mark_failed(run_id, project_id, "自动修复后仍未通过校验：" + ("；".join(report["errors"]) or "静态检查未通过"))
+            await _mark_failed(run_id, project_id, "自动修复后仍未通过校验：" + ("；".join(report["errors"]) or "Verifier 校验未通过"))
     except Exception as exc:  # noqa: BLE001
         await _abort_with_error(run_id, project_id, step_id, f"{type(exc).__name__}: {exc}")
 
@@ -990,6 +1070,21 @@ async def get_version_files(version_id: uuid.UUID) -> dict[str, str]:
     if row is None:
         raise NotFoundError("版本不存在")
     return row["files"] or {}
+
+
+async def get_version_bundle(version_id: uuid.UUID) -> dict[str, str]:
+    """版本的构建产物（Vite dist：index.html + assets/*.js|css）；旧版单文件版本为空 dict。"""
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow("SELECT bundle FROM versions WHERE id = $1", version_id)
+    if row is None:
+        raise NotFoundError("版本不存在")
+    bundle = row["bundle"] or {}
+    if isinstance(bundle, str):
+        try:
+            bundle = json.loads(bundle)
+        except ValueError:
+            bundle = {}
+    return bundle if isinstance(bundle, dict) else {}
 
 
 async def rollback_version(project_id: uuid.UUID, version_id: uuid.UUID) -> dict:

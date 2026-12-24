@@ -86,7 +86,7 @@ class AlexRequest(BaseModel):
 
 
 class AlexResult(BaseModel):
-    files: dict[str, str] = Field(default_factory=dict, description="最终工作区文本文件（至少含 index.html）")
+    files: dict[str, str] = Field(default_factory=dict, description="最终工作区文本文件（多文件 React 工程源码）")
     summary: str = Field(default="", description="一句话版本说明（≤30 字）")
     message: str = Field(default="", description="Alex 最后一条自然语言消息")
     meta: UsageMeta

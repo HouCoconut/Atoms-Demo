@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { state, activeVersion, setActiveVersion, closeDrawer } from '../store'
 
 // 当前页签直接由右侧抽屉状态决定：null（关闭）时保持默认「代码」
@@ -11,8 +11,40 @@ function setTab(t) {
   state.drawer = t
 }
 
-const lines = computed(() => (activeVersion.value?.html || '').split('\n'))
-const sizeKb = computed(() => activeVersion.value ? Math.max(1, Math.round(activeVersion.value.html.length / 1024)) : 0)
+const fileNames = computed(() => {
+  const v = activeVersion.value
+  if (!v) return []
+  const files = v.files && Object.keys(v.files).length ? v.files : null
+  if (!files) return v.html ? ['index.html'] : []
+  const rank = (n) =>
+    n === 'index.html' ? 0 : n === 'src/main.jsx' ? 1 : n === 'src/App.jsx' ? 2 : n === 'src/styles.css' ? 3 : n === 'package.json' ? 8 : n === 'vite.config.js' ? 9 : 5
+  return Object.keys(files).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+})
+const picked = ref('')
+const currentFile = computed(() => {
+  const names = fileNames.value
+  if (!names.length) return ''
+  return names.includes(picked.value) ? picked.value : names[0]
+})
+const currentCode = computed(() => {
+  const v = activeVersion.value
+  if (!v) return ''
+  if (v.files && currentFile.value && typeof v.files[currentFile.value] === 'string') return v.files[currentFile.value]
+  return v.html || ''
+})
+const lines = computed(() => currentCode.value.split('\n'))
+const sizeKb = computed(() => Math.max(1, Math.round(new Blob([currentCode.value]).size / 1024)))
+const totalKb = computed(() => {
+  const v = activeVersion.value
+  if (!v) return 0
+  if (v.files && Object.keys(v.files).length) {
+    return Math.max(1, Math.round(Object.values(v.files).reduce((a, s) => a + new Blob([s || '']).size, 0) / 1024))
+  }
+  return Math.max(1, Math.round(new Blob([v.html || '']).size / 1024))
+})
+watch(() => activeVersion.value?.id, () => {
+  picked.value = ''
+})
 
 /** 非安全上下文（http://IP）或未授权时 navigator.clipboard 不可用 → 隐藏 textarea + execCommand 兜底 */
 function legacyCopy(text) {
@@ -35,18 +67,18 @@ function legacyCopy(text) {
 }
 
 async function copy() {
-  const html = activeVersion.value?.html
-  if (!html) return
+  const code = currentCode.value
+  if (!code) return
   let ok = false
   if (window.isSecureContext && navigator.clipboard?.writeText) {
     try {
-      await navigator.clipboard.writeText(html)
+      await navigator.clipboard.writeText(code)
       ok = true
     } catch (e) {
-      ok = legacyCopy(html)
+      ok = legacyCopy(code)
     }
   } else {
-    ok = legacyCopy(html)
+    ok = legacyCopy(code)
   }
   clearTimeout(copyTimer)
   copyState.value = ok ? 'ok' : 'fail'
@@ -74,11 +106,14 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
       <div class="filebar">
         <span class="file">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.5L9 2.5z"/><path d="M9 2.5v3h3"/></svg>
-          index.html
+          {{ currentFile || 'index.html' }}
         </span>
-        <span class="size mono">{{ sizeKb }} KB</span>
+        <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
         <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
         <button class="btn sm ghost" :class="{ failed: copyState === 'fail' }" :disabled="!activeVersion" @click="copy">{{ copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制' }}</button>
+      </div>
+      <div v-if="fileNames.length > 1" class="filelist">
+        <button v-for="n in fileNames" :key="n" class="fchip mono" :class="{ on: n === currentFile }" :title="n" @click="picked = n">{{ n }}</button>
       </div>
       <div v-if="activeVersion" class="code-scroll">
         <div class="code mono">
@@ -88,7 +123,7 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
         </div>
       </div>
       <div v-else class="blank">
-        <p>生成代码后，可以在这里查看 <code>index.html</code> 的完整内容。</p>
+        <p>生成代码后，可以在这里查看 React 工程源码（<code>index.html</code> / <code>src/*.jsx</code> / <code>src/styles.css</code> / <code>package.json</code>）。</p>
       </div>
     </div>
 
@@ -102,7 +137,7 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
             <button v-else class="btn sm" @click="setActiveVersion(v.id)">回滚到此版本</button>
           </div>
           <p class="ver-sum">{{ v.summary }}</p>
-          <div class="ver-meta mono">{{ timeOf(v.createdAt) }} · {{ Math.round(v.html.length / 1024) }} KB · 源 {{ v.parentId ? 'v' + state.versions.find(x => x.id === v.parentId)?.number : '—' }}</div>
+          <div class="ver-meta mono">{{ timeOf(v.createdAt) }} · {{ Math.round((v.size || 0) / 1024) || 1 }} KB · {{ Object.keys(v.files || {}).length || 1 }} 个文件 · 源 {{ v.parentId ? 'v' + state.versions.find(x => x.id === v.parentId)?.number : '—' }}</div>
         </div>
       </div>
       <div v-else class="blank">
@@ -131,6 +166,14 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .filebar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.filebar + .filelist { border-top: none; }
+.filelist { flex: none; display: flex; gap: 5px; padding: 6px 12px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.fchip {
+  flex: none; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: transparent; color: var(--dim); font-size: 10.5px; white-space: nowrap; cursor: pointer; transition: 0.14s;
+}
+.fchip:hover { color: var(--text); border-color: var(--line-2); }
+.fchip.on { background: var(--panel-3); color: var(--text); border-color: var(--line-2); }
 .file { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); flex: 1; }
 .file svg { width: 13px; height: 13px; color: #8f9ab0; }
 .size { font-size: 10.5px; color: var(--dim); }

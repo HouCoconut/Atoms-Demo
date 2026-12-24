@@ -1,4 +1,4 @@
-"""工程 Agent：Alex —— 基于 deepagents 文件工具（ls / read_file / write_file / edit_file）写单文件应用。"""
+"""工程 Agent：Alex —— 基于 deepagents 文件工具（ls / read_file / write_file / edit_file）写多文件 React 工程。"""
 from __future__ import annotations
 
 import asyncio
@@ -14,21 +14,22 @@ from ..config import get_settings
 from ..schemas import AlexRequest, AlexResult, UsageMeta
 from .prompts import ALEX_SYSTEM_PROMPT
 
-TEXT_EXT = (".html", ".htm", ".css", ".js", ".json", ".svg", ".txt", ".md")
+TEXT_EXT = (".html", ".htm", ".css", ".js", ".jsx", ".mjs", ".json", ".svg", ".txt", ".md")
 
 
 class AlexError(RuntimeError):
-    """Alex 执行失败（模型/解析/超时/未产出 index.html）。"""
+    """Alex 执行失败（模型/解析/超时/未产出完整 React 工程）。"""
 
 
 # 阶梯重试的最后一级：预算拉满仍失败时，主动降低单次输出规模（区块数、卡片数、分块写入）
 _COMPACT_ADDENDUM = """
 
-## 降级策略（本次生成已连续重试，务必优先保证交付一个完整页面）
-- 页面最多 4 个区块，每区块最多 3 张卡片；砍掉非必要的装饰、重复样式与冗余文案。
-- 禁止在回复里复述 HTML、代码或思考过程；写完文件后只输出一行版本说明。
-- create 时允许分块写入：先 write_file 写入含结构、基础样式与占位标记的骨架，再用 edit_file 逐段替换占位补齐区块；单次工具参数不要过长。
-- 目标是先交付一个完整可运行的 /index.html，而不是一次写完所有细节。
+## 降级策略（本次生成已连续重试，务必优先保证交付一个能构建通过的完整工程）
+- 页面最多 4 个区块，每区块最多 3 张卡片；组件最多拆 1 个（/src/components/ 下 1 个文件即可），砍掉非必要的装饰、重复样式与冗余文案。
+- 禁止在回复里复述 JSX、代码或思考过程；写完文件后只输出一行版本说明。
+- create 时允许分文件、分块写入：先 write_file 依次写入 /package.json、/index.html、/src/main.jsx、/src/styles.css，
+  再写 /src/App.jsx 的骨架，用 edit_file 逐段补齐区块；单次工具参数不要过长。
+- 目标是先交付一个能通过 vite build 的最小完整工程，而不是一次写完所有细节。
 """
 
 
@@ -82,9 +83,33 @@ def _plan_text(req: AlexRequest) -> str:
     return "\n".join(lines)
 
 
+def _project_missing(files: dict[str, str]) -> list[str]:
+    """检查是否构成了一个完整的 React 工程；返回缺失项（空列表 = 完整）。"""
+    missing: list[str] = []
+    html = files.get("index.html") or ""
+    low = html.lower()
+    if len(html) < 80 or "id=\"root\"" not in html and "id='root'" not in html:
+        missing.append("index.html（缺少 #root 挂载点）")
+    elif "/src/main.jsx" not in html and "./src/main.jsx" not in html:
+        missing.append("index.html（缺少指向 /src/main.jsx 的 module 脚本）")
+    main = files.get("src/main.jsx") or ""
+    if len(main) < 30 or "createRoot" not in main:
+        missing.append("src/main.jsx（createRoot 入口）")
+    app = files.get("src/App.jsx") or ""
+    if len(app) < 40:
+        missing.append("src/App.jsx（主组件）")
+    return missing
+
+
+def _files_brief(files: dict[str, str]) -> str:
+    names = sorted(files.keys())[:12]
+    return f"{len(files)} 个文件：{', '.join(names)}" if names else "无文件"
+
+
 def _build_user_content(req: AlexRequest) -> str:
     parts: list[str] = []
-    html = req.current_files.get("index.html", "")
+    cur = req.current_files or {}
+    html = cur.get("index.html", "")
     if req.kind == "create":
         parts.append("任务：从零实现新应用（create）")
         if req.project_name:
@@ -94,37 +119,41 @@ def _build_user_content(req: AlexRequest) -> str:
             parts.append("执行计划：\n" + plan)
         if spec := _spec_text(req):
             parts.append("Spec（JSON）：" + spec)
-        parts.append("请在虚拟工作区写入 /index.html 的完整实现（单文件自包含），写完后输出一行版本说明。")
+        parts.append(
+            "请在虚拟工作区写入完整的 Vite + React 工程：/package.json、/index.html、/src/main.jsx、/src/styles.css、"
+            "/src/App.jsx（以及需要的 /src/components/*.jsx），写完后输出一行版本说明。"
+        )
     elif req.kind == "modify":
         parts.append("任务：按指令修改现有应用（modify）")
         if req.project_name:
             parts.append(f"项目名称：{req.project_name}")
         if req.prev_summary:
             parts.append(f"当前版本说明：{req.prev_summary}")
-        parts.append(f"当前 /index.html 已载入工作区（{len(html)} 字符）。")
+        parts.append(f"当前 React 工程已载入工作区（{_files_brief(cur)}）。")
         parts.append("用户修改指令：\n" + req.instruction)
         if spec := _spec_text(req):
             parts.append("最新 Spec（JSON）：" + spec)
         parts.append(
-            "要求：先用 read_file 读取 /index.html，只修改指令涉及的部分，其余区块、样式、功能与文案原样保留；"
-            "改动完成后写回 /index.html，最后输出一行版本说明。"
+            "要求：先用 ls / read_file 读取相关文件（如 /src/App.jsx、/src/components/*.jsx、/src/styles.css），"
+            "只修改指令涉及的部分，其余区块、样式、功能与文案原样保留；改动完成后写回对应文件，最后输出一行版本说明。"
         )
     else:  # repair
-        parts.append("任务：修复错误（repair）：当前版本校验或运行时未通过")
+        parts.append("任务：修复错误（repair）：当前版本构建、校验或运行时未通过")
         if req.project_name:
             parts.append(f"项目名称：{req.project_name}")
-        parts.append(f"当前 /index.html 已载入工作区（{len(html)} 字符）。")
+        parts.append(f"当前 React 工程已载入工作区（{_files_brief(cur)}）。")
         if req.error_log:
             parts.append("错误信息：\n" + "\n".join(f"- {e}" for e in req.error_log[:12]))
         parts.append("用户反馈：\n" + req.instruction)
         parts.append(
-            "要求：先 read_file 读取 /index.html，结合错误信息定位根因（如空引用、DOM 未就绪、选择器错误），"
-            "做最小必要修复并写回 /index.html；不得删除原有功能，最后输出一行版本说明。"
+            "要求：先 read_file 读取错误提到的文件，结合错误信息定位根因（JSX 语法、导入路径写错、缺文件/缺导出、"
+            "导入未安装的包、空引用、hooks 时机等），做最小必要修复并写回对应文件；不得删除原有功能，最后输出一行版本说明。"
         )
     return "\n\n".join(parts)
 
 
 def _collect_usage(messages: list[Any]) -> tuple[int, int, list[str]]:
+    """累计 token 用量，并把工具调用整理成 `write_file("src/App.jsx")` 这类明细行。"""
     tokens_in = tokens_out = 0
     tool_calls: list[str] = []
     for m in messages:
@@ -133,8 +162,18 @@ def _collect_usage(messages: list[Any]) -> tuple[int, int, list[str]]:
         tokens_out += int(usage.get("output_tokens") or 0)
         for tc in getattr(m, "tool_calls", None) or []:
             name = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None)
-            if name:
-                tool_calls.append(name)
+            if not name:
+                continue
+            args = tc.get("args") if isinstance(tc, dict) else getattr(tc, "args", None)
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            path = ""
+            if isinstance(args, dict):
+                path = str(args.get("file_path") or args.get("path") or "").lstrip("/")
+            tool_calls.append(f'{name}("/{path}")' if path else f"{name}()")
     return tokens_in, tokens_out, tool_calls
 
 
@@ -143,6 +182,8 @@ def _normalize_files(raw: dict[str, Any] | None) -> dict[str, str]:
     for path, data in (raw or {}).items():
         name = str(path).lstrip("/")
         if not name or ".." in name.split("/"):
+            continue
+        if name.split("/")[0] in ("node_modules", "dist", ".vite", ".git"):
             continue
         if not name.lower().endswith(TEXT_EXT):
             continue
@@ -251,16 +292,20 @@ async def run_alex(req: AlexRequest) -> AlexResult:
         tokens_in += a
         tokens_out += b
         files = _normalize_files(state.get("files"))
-        if "index.html" not in files:
+        missing = _project_missing(files)
+        if missing:
             files = {**files, **_salvage_from_tool_calls(messages)}
-        html = files.get("index.html", "")
-        if len(html) >= 200 and "</html>" in html.lower():
+            missing = _project_missing(files)
+        if not missing:
             tool_calls = tc
             break
-        last_error = f"{tag}：未产出完整的 index.html（{_summarize_failure(state)}，当前 {len(html)} 字符）"
+        last_error = (
+            f"{tag}：未产出完整 React 工程（{_summarize_failure(state)}；"
+            f"缺少 {'、'.join(missing)}；当前 {_files_brief(files)}）"
+        )
         files = {}
 
-    if not files or "index.html" not in files:
+    if not files or _project_missing(files):
         raise AlexError(f"Alex 编码失败（已自动重试 {len(steps)} 次）：{last_error}")
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
