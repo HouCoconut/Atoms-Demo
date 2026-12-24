@@ -31,10 +31,11 @@ function cancel() {
         <p class="stack-notice">{{ card.notice }}</p>
         <p v-if="brief" class="stack-brief">{{ brief }}</p>
         <div class="stack-actions">
-          <button class="stack-btn primary" type="button" :disabled="card.busy" @click="confirm">
+          <button class="btn primary" type="button" :disabled="card.busy" @click="confirm">
+            <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7.5"/></svg>
             {{ card.busy ? '处理中…' : '用 React + Vite 构建' }}
           </button>
-          <button class="stack-btn ghost" type="button" :disabled="card.busy" @click="cancel">取消</button>
+          <button class="btn" type="button" :disabled="card.busy" @click="cancel">取消</button>
         </div>
         <p class="stack-hint">确认后会按原需求重新规划并生成，产物仍是 React 18 + Vite 5 多文件工程。</p>
         <p v-if="card.error" class="stack-err">{{ card.error }}</p>
@@ -66,16 +67,6 @@ function cancel() {
 .stack-notice { margin: 0 0 6px; color: #dfe3ee; word-break: break-word; }
 .stack-brief { margin: 0 0 9px; font-size: 11.5px; color: var(--sub); word-break: break-word; }
 .stack-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
-.stack-btn {
-  height: 28px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2);
-  color: var(--text); font-size: 12px; line-height: 1; white-space: nowrap; transition: 0.15s;
-}
-.stack-btn:hover:not(:disabled) { border-color: #3a3358; background: #171a25; }
-.stack-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.stack-btn.primary { background: linear-gradient(180deg, #a99bff, #8b78ff); border-color: transparent; color: #0b0c10; font-weight: 600; }
-.stack-btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
-.stack-btn.ghost { background: transparent; color: var(--sub); border-color: transparent; }
-.stack-btn.ghost:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.04); border-color: var(--line); }
 .stack-hint { margin: 0; font-size: 11px; line-height: 1.55; color: var(--dim); }
 .stack-err { margin: 6px 0 0; font-size: 11.5px; color: #ffb4b4; }
 .stack-result { margin: 0; word-break: break-word; }
