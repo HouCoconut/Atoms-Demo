@@ -184,7 +184,17 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
         <!-- 左：工程文件树（目录可折叠） -->
         <div v-if="activeVersion" class="tree" :class="{ collapsed: !treeOpen }">
           <div class="tree-head">
-            <span>工程结构</span><span class="tree-count mono">{{ fileNames.length }} 文件</span>
+            <span>工程结构</span>
+            <span class="tree-count mono" :title="`${fileNames.length} 个源文件`">{{ fileNames.length }} 文件</span>
+            <button
+              class="tree-dl"
+              :class="{ ok: zipState === 'ok', fail: zipState === 'fail' }"
+              :disabled="!activeVersion || zipState === 'busy'"
+              :title="zipState === 'busy' ? '下载中…' : zipState === 'ok' ? `已下载 ${activeVersion?.label || ''} 源码` : zipState === 'fail' ? '下载失败，请重试' : `下载 ${activeVersion?.label || ''} 的完整工程源码 ZIP`"
+              @click="downloadZip"
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v8m0 0 3-3m-3 3-3-3"/><path d="M2.6 11.4v1.3a1.3 1.3 0 0 0 1.3 1.3h8.2a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg>
+            </button>
           </div>
           <div class="tree-scroll" role="tree">
             <div class="trow root" title="工程根目录">
@@ -230,16 +240,6 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
             <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
             <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
             <span v-if="zipState === 'fail'" class="copy-tip">下载失败，请重试</span>
-            <button
-              class="btn sm ghost zip-btn"
-              :class="{ failed: zipState === 'fail' }"
-              :disabled="!activeVersion || zipState === 'busy'"
-              :title="`下载 ${activeVersion?.label || ''} 的完整工程源码 ZIP`"
-              @click="downloadZip"
-            >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v8m0 0 3-3m-3 3-3-3"/><path d="M2.6 11.4v1.3a1.3 1.3 0 0 0 1.3 1.3h8.2a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg>
-              {{ zipState === 'busy' ? '下载中…' : zipState === 'ok' ? '已下载' : zipState === 'fail' ? '下载失败' : '下载 ZIP' }}
-            </button>
             <button class="btn sm ghost" :class="{ failed: copyState === 'fail' }" :disabled="!activeVersion" @click="copy">{{ copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制' }}</button>
           </div>
           <div v-if="activeVersion" class="code-scroll">
@@ -303,10 +303,20 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 }
 .tree.collapsed { display: none; }
 .tree-head {
-  flex: none; display: flex; align-items: center; justify-content: space-between;
-  padding: 9px 10px 7px 12px; font-size: 10.5px; color: var(--dim); letter-spacing: 0.4px;
+  flex: none; display: flex; align-items: center; gap: 7px;
+  padding: 8px 8px 6px 12px; font-size: 10.5px; color: var(--dim); letter-spacing: 0.4px;
 }
-.tree-count { font-size: 9.5px; color: var(--dim); opacity: 0.85; }
+.tree-count { margin-left: auto; font-size: 9.5px; color: var(--dim); opacity: 0.85; white-space: nowrap; }
+.tree-dl {
+  flex: none; width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel-2);
+  color: var(--sub); cursor: pointer; transition: 0.14s;
+}
+.tree-dl:hover { color: var(--text); background: var(--panel-3); border-color: #3a4156; }
+.tree-dl:disabled { opacity: 0.5; cursor: not-allowed; }
+.tree-dl.ok { color: #6ee7a0; border-color: rgba(74, 222, 128, 0.4); }
+.tree-dl.fail { color: #ffb4b4; border-color: rgba(248, 113, 113, 0.4); }
+.tree-dl svg { width: 13px; height: 13px; }
 .tree-scroll { flex: 1; overflow: auto; padding: 0 4px 14px 4px; scrollbar-width: thin; }
 .trow {
   display: flex; align-items: center; gap: 4px; height: 25px; padding-right: 8px;
@@ -336,8 +346,6 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 }
 .tree-toggle:hover { background: var(--panel-3); color: var(--text); }
 .tree-toggle svg { width: 13px; height: 13px; }
-.zip-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.zip-btn svg { width: 13px; height: 13px; flex: none; }
 .file { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); flex: 1; }
 .file svg { width: 13px; height: 13px; color: #8f9ab0; }
 .vlabel {
