@@ -156,6 +156,7 @@
   <p>参考 Atoms 的交互形态，但没有把「生成」做成一个黑盒调用，而是拆成一条有状态、可回放、可干预的流水线：</p>
   <ol>
     <li><strong>意图路由（Router）</strong>：先判断用户要的是 <code>build</code>（生成/修改应用）、<code>chat</code>（咨询）、<code>search</code>（实时信息）还是 <code>clarify</code>（意图不清），输出 <code>{intent, reason, queries[], needs_location}</code>。只有 build 才创建 run，避免把闲聊也算成一次生成任务。</li>
+    <li><strong>技术栈确认</strong>：平台产物固定为 React 18 + Vite 5；build 指令里若指定了 Vue / Angular / Svelte / Next.js / 组件库等不支持的技术栈，先用确定性规则识别并在对话流弹确认卡片如实告知「当前不支持创建 Vue 3 项目，但可以用 React + Vite 实现你要的页面。」，用户确认后才重放原消息生成，取消则不创建 run，避免「规划写 Vue3、产物却是 React」的自相矛盾。</li>
     <li><strong>规划（Mike / Team Leader）</strong>：把需求转成执行计划与 Spec（页面分区、交互特性、视觉风格、验收标准），<strong>先给人看，再批准执行</strong>。等待审批是刻意保留的人工干预点，也是 Atoms 类产品的核心交互体验。</li>
     <li><strong>实现（Alex / Engineer）</strong>：基于 Spec 在虚拟工作区写一个 Vite + React 18 多文件工程（<code>/package.json</code>、<code>/index.html</code>、<code>/src/main.jsx</code>、<code>/src/App.jsx</code>、<code>/src/styles.css</code>，以及按需拆分的 <code>/src/components/*.jsx</code> 与 hooks），产物写入版本表。</li>
     <li><strong>验证（Verifier，确定性步骤而非 LLM）</strong>：① <strong>构建</strong>：服务端用真实 <code>vite build</code> 把工程编译成 <code>dist</code> 产物，JSX 语法错、导入不存在、缺入口等编译错误带工程内路径与行号；② <strong>静态检查</strong>：工程结构完整、入口挂载（<code>#root</code> + module 入口 + <code>createRoot</code>）、依赖白名单（只允许 <code>react</code> / <code>react-dom</code> 与相对导入）、数据持久化提示、无外部资源；③ <strong>后端运行时验证</strong>：用 headless Chromium 真实打开预览页（与 iframe 相同的 CSP sandbox），检查页面可加载、已渲染内容、无未捕获异常、无 console.error、点击主按钮无异常；④ 预览页注入脚本兜底捕获用户打开预览后的运行时错误。任一项不过都会带着具体错误触发 Alex 自动修复最多一轮。</li>
@@ -221,6 +222,7 @@
   <h3>未实现 / 已知边界</h3>
   <ul>
     <li>生成产物是<strong>单页</strong>（单个 <code>index.html</code> 入口）的 Vite + React 工程，无多页路由；依赖只允许 <code>react</code> / <code>react-dom</code>（不支持引入其它 npm 包、TypeScript、Tailwind 等需要额外构建插件的方案）。</li>
+    <li>生成产物固定为 React 18 + Vite 5；用户指定 Vue / Angular 等其它框架或组件库时不按该栈生成，而是弹技术栈确认卡片请用户确认降级到 React + Vite，或取消。</li>
     <li>构建在共享工具链上离线执行（不跑用户自定义构建脚本、不做 <code>npm install</code>）；Node / 工具链未安装时构建步骤自动降级跳过。</li>
     <li>运行时验证为「加载 + 渲染 + 异常捕获 + 单个主按钮点击探测」，不是完整交互用例回放；数据持久化为项目级 localStorage 快照（≤100 键 / ≤64KB），无登录体系、不跨设备同步。</li>
     <li>尚未做登录与多租户隔离；题目要求无需注册，故未做鉴权与限流。</li>

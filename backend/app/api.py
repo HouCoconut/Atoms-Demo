@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from . import cache
 from .agents.mike import MikeError, run_mike
 from .db import pool
-from .schemas import GeoPoint, LocationConfirm, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
+from .schemas import GeoPoint, LocationConfirm, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport, StackConfirm
 from .services import geo as geo_svc
 from .services import runs as svc
 from .services import turns as turn_svc
@@ -255,6 +255,28 @@ async def location_confirm(card_id: uuid.UUID, body: LocationConfirm, request: R
             replay["content"],
             replay["location"],
             replay["skip_location"],
+        )
+    return {**res, "replaying": bool(replay)}
+
+
+@router.post("/stack-cards/{card_id}/confirm")
+async def stack_confirm(card_id: uuid.UUID, body: StackConfirm, background: BackgroundTasks) -> dict:
+    """技术栈确认：confirm=同意改用 React + Vite 并重放原消息生成；cancel=放弃本次生成。"""
+    try:
+        res = await turn_svc.confirm_stack(card_id, body)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+    replay = res.pop("replay", None)
+    if replay:
+        background.add_task(
+            turn_svc.execute_turn,
+            uuid.UUID(replay["turn_id"]),
+            uuid.UUID(replay["project_id"]),
+            uuid.UUID(replay["message_id"]),
+            replay["content"],
+            replay["location"],
+            replay["skip_location"],
+            True,
         )
     return {**res, "replaying": bool(replay)}
 

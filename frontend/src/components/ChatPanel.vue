@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { state, busy, activeVersion, sendMessage, retryFailedTurn, stopRun, enqueueMessage, removeQueueItem, clearQueue, reorderQueue, toggleQueuePause, sendQueueItemNow, editQueueItem } from '../store'
 import RunCard from './RunCard.vue'
 import LocationCard from './LocationCard.vue'
+import StackCard from './StackCard.vue'
 
 const draft = ref('')
 const scroller = ref(null)
@@ -239,6 +240,7 @@ watch(
           </div>
         </div>
         <LocationCard v-else-if="item.kind === 'location'" :card="item" />
+        <StackCard v-else-if="item.kind === 'stack'" :card="item" />
         <RunCard v-else :run="item" />
       </template>
       <div v-if="state.thinking" class="assistant-row">

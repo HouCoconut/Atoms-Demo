@@ -19,6 +19,7 @@ backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/services/runs.py      run 编排 / 状态机 / 事件 / 版本
   app/services/turns.py     消息轮次：位置解析 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
   app/services/geo.py       地理位置：经纬度反向地理编码（BigDataCloud）+ IP 城市估算（pconline → ipwho.is → ipinfo.io）
+  app/services/stack_guard.py 技术栈护栏（确定性识别不支持的框架 / 组件库）
   app/services/verifier.py  Verifier 确定性静态校验（多文件 React 工程结构 / 入口挂载 / 依赖白名单 / 持久化 / 外链）
   app/services/builder.py   构建步骤：Vite 打包生成的多文件 React 工程 → dist 产物（失败错误交给 Alex 自动修复）
   app/services/runtime_check.py  Verifier 后端运行时验证（headless Chromium 真实加载预览页）
@@ -95,6 +96,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - 位置只以城市级信息 `{label, city, province, country, source}` 写入消息 `meta.location`，不保存原始坐标（浏览器定位的经纬度只留在前端本地缓存）
   - 已确认的位置静默记录在前端本地缓存（`localStorage` 的 `atoms.geo`）并在后续消息里自动附带，**界面不展示位置胶囊**；清掉该缓存（`clearGeo()`）后，下一个位置类提问会重新在对话流里出卡片请你确认
   - 新的用户消息会让尚未处理的位置卡片自动过期（`expired`），过期/已处理的卡片不能再提交（409）
+- **技术栈确认（指定不支持的框架时，对话流卡片确认）**：平台产物固定为 `React 18 + Vite 5`（服务端共享工具链只预装这一套依赖、构建不联网不跑 `npm install`）。Router 判为 `build` 后、创建 run 前，用 `services/stack_guard.py` 的确定性正则（非 LLM）识别 Vue / Angular / Svelte / Next.js / Nuxt / jQuery / 小程序 / 原生 HTML / Tailwind / Element Plus 等不支持的框架与组件库：命中则在对话流写一张**技术栈确认卡片**（`meta.type='stack'`，文案「当前不支持创建 Vue 3 项目，但可以用 React + Vite 实现你要的页面。」），本轮结束、**不创建 run**；用户点「用 React + Vite 构建」后后端用同一 `message_id` 重放原消息（标记 `stack_confirmed`，不再重复拦截），点「取消」则放弃本次生成。Mike 提示词同时要求 Spec 不承诺其它框架，避免出现「Spec 写 Vue3、产物是 React」的自相矛盾。新的用户消息会让尚未处理的卡片自动过期（`expired`）。`chat` / `search` / `clarify` 不走此检查，React + Vite 指令不误伤
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出**多文件 Vite + React 18 工程**：`/package.json`、`/index.html`（`#root` + `<script type="module" src="/src/main.jsx">`）、`/src/main.jsx`（`createRoot` + 引入全局样式）、`/src/App.jsx`、`/src/styles.css`，页面复杂时拆 `/src/components/*.jsx` 与自定义 hooks（如 `/src/hooks/useTodos.js`）；只允许 `react` / `react-dom` 与相对导入（禁止其它包与 CDN），用 `localStorage` 持久化（兼容层已接管）；首版一次写出全部文件，修改/修复先 `ls` / `read_file` 再最小化 `edit_file` / `write_file`，改完输出一行版本说明
 - **生成应用的持久化（不只存在内存里）**：预览响应在页面脚本之前注入一层本地存储兼容层（`api.py` 的 `_STORAGE_SHIM`）——在 sandbox iframe（opaque origin，原生 `localStorage` 会抛 SecurityError）里用 `Object.defineProperty` 接管 `window.localStorage` / `window.sessionStorage`：初始值来自服务端按项目保存的快照（`project_storage` 表），`setItem/removeItem/clear` 经 `postMessage` 发给主站，前端防抖 600ms 调 `POST /api/projects/{id}/storage` 回写（键 ≤100 个、单值 ≤8KB、总量 ≤64KB），刷新页面 / 重开工作台后再打开预览自动恢复。**不改沙箱、不给 `allow-same-origin`**；Alex 提示词同时禁止生成「仅保存在本机浏览器」「数据不会上传」等与事实不符的界面文案，统一写「自动保存，刷新不丢失」

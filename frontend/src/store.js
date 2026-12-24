@@ -333,6 +333,60 @@ function upsertLocationCard(m) {
   return card
 }
 
+/** 对话流中的技术栈确认卡片（status: pending | accepted | declined | expired） */
+function toStackCard(m) {
+  const meta = m.meta || {}
+  return reactive({
+    id: m.id,
+    kind: 'stack',
+    status: meta.status || 'pending',
+    text: meta.text || '',
+    messageId: meta.message_id || null,
+    stack: meta.stack || '',
+    notice: meta.notice || '',
+    busy: false,
+    error: '',
+  })
+}
+
+function upsertStackCard(m) {
+  const meta = m.meta || {}
+  let card = state.items.find((i) => i.kind === 'stack' && i.id === m.id)
+  if (card) {
+    if (meta.status) card.status = meta.status
+    return card
+  }
+  card = toStackCard(m)
+  state.items.push(card)
+  return card
+}
+
+/** 提交技术栈确认卡片：confirm=同意改用 React + Vite 并重放原消息；cancel=放弃本次生成 */
+export async function confirmStack(card, action) {
+  if (!card || card.busy) return
+  card.busy = true
+  card.error = ''
+  try {
+    const res = await api(`/stack-cards/${card.id}/confirm`, { method: 'POST', body: { action } })
+    card.status = res.status
+    if (res.replaying) {
+      state.thinking = true
+      state.thinkStage = 'routing'
+    }
+  } catch (err) {
+    const msg = err.message || '操作失败，请重试'
+    if (/已失效|已处理/.test(msg)) {
+      card.status = 'expired'
+      card.error = ''
+    } else {
+      card.error = msg
+    }
+  } finally {
+    card.busy = false
+    setTimeout(dispatchQueue, 0) // 取消技术栈确认后若队列里还有消息，继续自动发送
+  }
+}
+
 /** 从定位胶囊发起：在对话流里放一张位置确认卡片（已有待确认的卡片则复用） */
 export async function requestLocationCard() {
   if (!state.project?.id) return null
@@ -389,9 +443,11 @@ export async function confirmLocation(card, payload) {
 
 let queueSeq = 0
 
-/** 有待确认的位置卡片时先不自动发队列消息（否则新消息会让卡片过期） */
-function hasPendingLocation() {
-  return state.items.some((i) => i.kind === 'location' && i.status === 'pending')
+/** 有待确认的卡片（位置 / 技术栈）时先不自动发队列消息（否则新消息会让卡片过期） */
+function hasPendingCard() {
+  return state.items.some(
+    (i) => (i.kind === 'location' || i.kind === 'stack') && i.status === 'pending',
+  )
 }
 
 export function enqueueMessage(rawText) {
@@ -452,7 +508,7 @@ let dispatching = false
 
 async function dispatchQueue() {
   if (dispatching || !state.queue.length) return
-  if (state.queuePaused || busy.value || hasPendingLocation()) return
+  if (state.queuePaused || busy.value || hasPendingCard()) return
   dispatching = true
   const item = state.queue.shift()
   let ok = false
@@ -464,7 +520,7 @@ async function dispatchQueue() {
       state.queue.unshift(item)
       state.queuePaused = true
       if (!state.error) state.error = '队列消息发送失败，已暂停自动发送'
-    } else if (!busy.value && state.queue.length && !state.queuePaused && !hasPendingLocation()) {
+    } else if (!busy.value && state.queue.length && !state.queuePaused && !hasPendingCard()) {
       setTimeout(dispatchQueue, 0)
     }
   }
@@ -651,7 +707,17 @@ function applyEvent(ev) {
         state.thinking = false
         state.thinkStage = ''
         upsertLocationCard(m)
+      } else if (m.role === 'card' && m.meta && m.meta.type === 'stack') {
+        // 技术栈不支持：先如实告知并等用户确认是否改用 React + Vite
+        state.thinking = false
+        state.thinkStage = ''
+        upsertStackCard(m)
       }
+      break
+    }
+    case 'card.stack': {
+      const card = state.items.find((i) => i.kind === 'stack' && i.id === p.card_id)
+      if (card && p.status) card.status = p.status
       break
     }
     case 'card.location': {
@@ -932,6 +998,8 @@ async function loadProject(pid) {
       state.items.push(toAssistantItem(m))
     } else if (m.role === 'card' && m.meta && m.meta.type === 'location') {
       state.items.push(toLocationCard(m))
+    } else if (m.role === 'card' && m.meta && m.meta.type === 'stack') {
+      state.items.push(toStackCard(m))
     } else if (m.role === 'card' && m.meta && m.meta.type === 'plan' && runById[m.meta.run_id]) {
       const run = runById[m.meta.run_id]
       const plan = m.meta.plan || {}

@@ -20,9 +20,10 @@ from ..agents.responder import ReplyError, chat_reply, clarify_reply, web_search
 from ..agents.router import RouterError, route_intent
 from ..cache import acquire_turn_lock, release_turn_lock
 from ..db import pool
-from ..schemas import GeoPoint, LocationConfirm, ReplyResult, RouteDecision, RouterRequest, UsageMeta
+from ..schemas import GeoPoint, LocationConfirm, ReplyResult, RouteDecision, RouterRequest, StackConfirm, UsageMeta
 from .geo import GeoInfo, locate_by_ip, reverse_geocode
 from .runs import ACTIVE_STATUSES, ConflictError, NotFoundError, emit_event, execute_mike_run, start_run
+from .stack_guard import detect_unsupported_stack, stack_notice
 
 log = logging.getLogger("atoms.turns")
 
@@ -38,7 +39,7 @@ async def begin_turn(project_id: uuid.UUID, content: str) -> dict:
     turn_id, msg_id = uuid.uuid4(), uuid.uuid4()
     if not await acquire_turn_lock(str(project_id), str(turn_id)):
         raise ConflictError("上一条消息还在处理中，请稍候")
-    expired: list[str] = []
+    expired: list[tuple[str, str]] = []
     try:
         async with pool().acquire() as conn:
             proj = await conn.fetchrow("SELECT id FROM projects WHERE id = $1", project_id)
@@ -55,22 +56,26 @@ async def begin_turn(project_id: uuid.UUID, content: str) -> dict:
                 msg_id, project_id, content,
             )
             pending = await conn.fetch(
-                "SELECT id, meta FROM messages WHERE project_id = $1 AND role = 'card' AND meta->>'type' = 'location' "
-                "AND meta->>'status' = 'pending'",
+                "SELECT id, meta FROM messages WHERE project_id = $1 AND role = 'card' "
+                "AND meta->>'type' IN ('location', 'stack') AND meta->>'status' = 'pending'",
                 project_id,
             )
             for row in pending:
+                ctype = (row["meta"] or {}).get("type") or "location"
                 new_meta = {**(row["meta"] or {}), "status": "expired"}
                 await conn.execute("UPDATE messages SET meta = $2 WHERE id = $1", row["id"], new_meta)
-                expired.append(str(row["id"]))
+                expired.append((str(row["id"]), ctype))
     except Exception:
         await release_turn_lock(str(project_id), str(turn_id))
         raise
 
     await emit_event(project_id, None, "message.created", {"message": {"id": str(msg_id), "role": "user", "content": content}})
     await emit_event(project_id, None, "turn.started", {"message_id": str(msg_id), "turn_id": str(turn_id), "stage": "routing"})
-    for cid in expired:
-        await emit_event(project_id, None, "card.location", {"card_id": cid, "status": "expired", "location": None})
+    for cid, ctype in expired:
+        if ctype == "stack":
+            await emit_event(project_id, None, "card.stack", {"card_id": cid, "status": "expired"})
+        else:
+            await emit_event(project_id, None, "card.location", {"card_id": cid, "status": "expired", "location": None})
     return {"turn_id": str(turn_id), "message_id": str(msg_id), "status": "routing"}
 
 
@@ -81,8 +86,12 @@ async def execute_turn(
     content: str,
     location: GeoPoint | None = None,
     skip_location: bool = False,
+    stack_confirmed: bool = False,
 ) -> None:
-    """后台任务：位置解析 → 意图识别 → build 走 Mike/审批流；其余直接生成回复落库。失败不抛出，发 message.failed。"""
+    """后台任务：位置解析 → 意图识别 → build 走 Mike/审批流；其余直接生成回复落库。
+
+    stack_confirmed：用户已在技术栈确认卡片里同意改用 React + Vite，本轮不再重复拦截。
+    """
     intent = ""
     try:
         geo_label, _geo = await _resolve_location(message_id, location)
@@ -123,6 +132,11 @@ async def execute_turn(
             return
 
         if intent == "build":
+            # 用户指定了平台不支持的技术栈时，先如实告知并请其确认降级，不静默生成 React 工程
+            stack = None if stack_confirmed else detect_unsupported_stack(content)
+            if stack:
+                await _create_stack_card(project_id, message_id, content, stack)
+                return
             res = await start_run(project_id, content, message_id=message_id)
             await execute_mike_run(uuid.UUID(res["run_id"]), project_id, content)
             return
@@ -151,6 +165,85 @@ async def execute_turn(
             await release_turn_lock(str(project_id), str(turn_id))
         except Exception:  # noqa: BLE001
             log.exception("failed to release turn lock")
+
+
+# ---------------- 技术栈确认卡片（用户指定不支持的框架时，如实告知并请其确认降级） ----------------
+
+async def _create_stack_card(project_id: uuid.UUID, message_id: uuid.UUID, text: str, stack: str) -> dict:
+    card_id = uuid.uuid4()
+    meta: dict[str, Any] = {
+        "type": "stack",
+        "status": "pending",
+        "message_id": str(message_id),
+        "text": (text or "").strip()[:80],
+        "stack": stack,
+        "notice": stack_notice(stack),
+    }
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "INSERT INTO messages (id, project_id, role, content, meta) VALUES ($1, $2, 'card', '', $3) RETURNING created_at",
+            card_id, project_id, meta,
+        )
+    msg = {"id": str(card_id), "role": "card", "content": "", "meta": meta, "created_at": row["created_at"].isoformat()}
+    await emit_event(project_id, None, "message.created", {"message": msg})
+    return msg
+
+
+async def confirm_stack(card_id: uuid.UUID, body: StackConfirm) -> dict:
+    """处理技术栈确认卡片：confirm=同意用 React + Vite 并重放原消息；cancel=放弃本次生成。"""
+    async with pool().acquire() as conn:
+        card = await conn.fetchrow("SELECT id, project_id, meta FROM messages WHERE id = $1 AND role = 'card'", card_id)
+    if card is None or (card["meta"] or {}).get("type") != "stack":
+        raise NotFoundError("技术栈确认卡片不存在")
+    meta: dict[str, Any] = dict(card["meta"] or {})
+    if meta.get("status") != "pending":
+        raise ConflictError("该确认已处理或已失效，请重新发送消息")
+    project_id: uuid.UUID = card["project_id"]
+    accepted = body.action == "confirm"
+    status = "accepted" if accepted else "declined"
+    new_meta = {**meta, "status": status}
+
+    turn_id = uuid.uuid4()
+    if not await acquire_turn_lock(str(project_id), str(turn_id)):
+        raise ConflictError("有消息正在处理中，请稍候再试")
+    replay: dict[str, Any] | None = None
+    try:
+        async with pool().acquire() as conn:
+            async with conn.transaction():
+                updated = await conn.fetchrow(
+                    "UPDATE messages SET meta = $2 WHERE id = $1 AND role = 'card' AND meta->>'status' = 'pending' RETURNING id",
+                    card_id, new_meta,
+                )
+                if updated is None:
+                    raise ConflictError("该确认已处理或已失效，请重新发送消息")
+                msg_id_str = meta.get("message_id")
+                if accepted and msg_id_str:
+                    um = await conn.fetchrow(
+                        "SELECT id, content, meta FROM messages WHERE id = $1 AND project_id = $2 AND role = 'user'",
+                        uuid.UUID(str(msg_id_str)), project_id,
+                    )
+                    if um is not None:
+                        umeta = {**(um["meta"] or {}), "stack_confirmed": True}
+                        await conn.execute("UPDATE messages SET meta = $2 WHERE id = $1", um["id"], umeta)
+                        replay = {
+                            "turn_id": str(turn_id),
+                            "project_id": str(project_id),
+                            "message_id": str(um["id"]),
+                            "content": um["content"],
+                            "location": None,
+                            "skip_location": False,
+                            "stack_confirmed": True,
+                        }
+    except Exception:
+        await release_turn_lock(str(project_id), str(turn_id))
+        raise
+
+    await emit_event(project_id, None, "card.stack", {"card_id": str(card_id), "status": status})
+    if replay is not None:
+        await emit_event(project_id, None, "turn.started", {"message_id": replay["message_id"], "turn_id": str(turn_id), "stage": "routing"})
+    else:
+        await release_turn_lock(str(project_id), str(turn_id))
+    return {"card_id": str(card_id), "status": status, "replay": replay}
 
 
 # ---------------- 位置确认卡片（对话流内确认，而非浏览器授权弹框） ----------------

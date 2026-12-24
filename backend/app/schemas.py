@@ -145,6 +145,12 @@ class LocationConfirm(BaseModel):
     label: str | None = Field(default=None, max_length=40)
 
 
+class StackConfirm(BaseModel):
+    """对话流技术栈确认卡片的操作：confirm=同意改用 React + Vite / cancel=放弃本次生成。"""
+
+    action: Literal["confirm", "cancel"]
+
+
 class RouterRequest(BaseModel):
     message: str = Field(min_length=1)
     project_name: str | None = None
