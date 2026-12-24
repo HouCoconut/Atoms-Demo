@@ -159,7 +159,7 @@
     <li><strong>规划（Mike / Team Leader）</strong>：把需求转成执行计划与 Spec（页面分区、交互特性、视觉风格、验收标准），<strong>先给人看，再批准执行</strong>。等待审批是刻意保留的人工干预点，也是 Atoms 类产品的核心交互体验。</li>
     <li><strong>实现（Alex / Engineer）</strong>：基于 Spec 在虚拟工作区写一个 Vite + React 18 多文件工程（<code>/package.json</code>、<code>/index.html</code>、<code>/src/main.jsx</code>、<code>/src/App.jsx</code>、<code>/src/styles.css</code>，以及按需拆分的 <code>/src/components/*.jsx</code> 与 hooks），产物写入版本表。</li>
     <li><strong>验证（Verifier，确定性步骤而非 LLM）</strong>：① <strong>构建</strong>：服务端用真实 <code>vite build</code> 把工程编译成 <code>dist</code> 产物，JSX 语法错、导入不存在、缺入口等编译错误带工程内路径与行号；② <strong>静态检查</strong>：工程结构完整、入口挂载（<code>#root</code> + module 入口 + <code>createRoot</code>）、依赖白名单（只允许 <code>react</code> / <code>react-dom</code> 与相对导入）、数据持久化提示、无外部资源；③ <strong>后端运行时验证</strong>：用 headless Chromium 真实打开预览页（与 iframe 相同的 CSP sandbox），检查页面可加载、已渲染内容、无未捕获异常、无 console.error、点击主按钮无异常；④ 预览页注入脚本兜底捕获用户打开预览后的运行时错误。任一项不过都会带着具体错误触发 Alex 自动修复最多一轮。</li>
-    <li><strong>交付与迭代</strong>：版本卡片 + 预览 iframe + 下一步修改建议；代码面板按文件标签切换查看多个工程文件；支持基于已有版本继续对话修改、回滚到任意版本、导出可运行的 Vite 工程 ZIP。</li>
+    <li><strong>交付与迭代</strong>：版本卡片 + 预览 iframe + 下一步修改建议；代码面板以工程文件树展示多个工程文件（目录层级可折叠，点击文件切换查看）；支持基于已有版本继续对话修改、回滚到任意版本、导出可运行的 Vite 工程 ZIP。</li>
   </ol>
   <p><code>chat / search / clarify</code> 三类走 Responder 直接回复（联网搜索用 DeepSeek 服务端 <code>deepseek_web_search</code> 工具并附来源），不创建 run。</p>
   <p>run 状态机：<code>queued → planning → waiting_approval → approved → running → verifying → fixing → succeeded</code>，旁路 <code>failed / cancelled / declined</code>；数据库用部分唯一索引保证「一个项目同时只有一个活跃 run」。</p>
@@ -199,7 +199,7 @@
     <li><strong>重启可恢复</strong>：Redis 实例心跳（<code>atoms:instance:*</code>，值带 host + pid，5s 心跳 / 20s 过期）+ run 归属（<code>atoms:runowner:*</code>）；本机实例按 PID 校验存活，SIGKILL 残留心跳不会被误判；启动时只收尾「归属实例已失联」的 run，轮次锁清理也按实例存活判断，避免多实例互相误杀。systemd 用 <code>KillSignal=SIGINT</code> + <code>--timeout-graceful-shutdown 3</code>，SSE 长连接不再拖到超时被 SIGKILL。</li>
     <li><strong>构建资源可控</strong>：同时只跑一个 <code>vite build</code>（进程内信号量），子进程 <code>NODE_OPTIONS=--max-old-space-size=384</code>、默认 75s 超时，临时目录用完即删；构建错误把临时路径替换成工程内相对路径（<code>src/App.jsx:21:3</code>）再交给 Alex，避免泄露服务器路径。</li>
     <li><strong>锁</strong>：项目级 run 锁（TTL 1800s）与轮次锁（600s）分别约束「同一时刻一个活跃 run」与「同一时刻一个对话轮次」；turn 锁值带实例前缀，删除会话时释放等待中的 run 锁。</li>
-    <li><strong>前端韧性</strong>：失败卡片可用同一句指令重试、失败轮次一键重发、剪贴板在 HTTP 非安全上下文下三级降级、移动端 ≤860px 自动收起侧栏；代码面板按文件标签切换（<code>index.html</code> / <code>src/main.jsx</code> / <code>src/App.jsx</code> / <code>src/components/*.jsx</code> / <code>package.json</code> / <code>vite.config.js</code>）；消息队列在前端串行接力（不持久化，刷新即清空，这一点如实标注为边界）。</li>
+    <li><strong>前端韧性</strong>：失败卡片可用同一句指令重试、失败轮次一键重发、剪贴板在 HTTP 非安全上下文下三级降级、移动端 ≤860px 自动收起侧栏；代码面板以工程文件树展示（左侧可折叠目录树：<code>src/</code>、<code>src/components/</code>、<code>src/hooks/</code> 按真实目录层级，目录可折叠并显示文件数，右侧带行号代码与单文件复制）；消息队列在前端串行接力（不持久化，刷新即清空，这一点如实标注为边界）。</li>
   </ul>
 
   <hr />

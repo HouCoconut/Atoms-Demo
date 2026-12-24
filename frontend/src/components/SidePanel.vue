@@ -44,7 +44,64 @@ const totalKb = computed(() => {
 })
 watch(() => activeVersion.value?.id, () => {
   picked.value = ''
+  collapsed.value = {}
 })
+
+/* ---------------- 工程文件树：按目录层级展示（类似 IDE 的资源管理器） ---------------- */
+const treeOpen = ref(true)
+const collapsed = ref({}) // 目录 path -> true 表示折叠
+const rootName = computed(() => {
+  const raw = activeVersion.value?.files?.['package.json']
+  if (raw) {
+    try {
+      const name = JSON.parse(raw).name
+      if (name) return String(name)
+    } catch (e) {
+      /* package.json 解析失败用默认名 */
+    }
+  }
+  return 'atoms-app'
+})
+const fileTree = computed(() => {
+  const root = { children: {} }
+  for (const path of fileNames.value) {
+    const parts = path.split('/')
+    let cur = root
+    parts.forEach((part, i) => {
+      const isLeaf = i === parts.length - 1
+      if (!cur.children[part]) {
+        cur.children[part] = { name: part, path: parts.slice(0, i + 1).join('/'), dir: !isLeaf, children: {} }
+      }
+      cur = cur.children[part]
+    })
+  }
+  return root
+})
+const countFiles = (node) => Object.values(node.children).reduce((n, c) => n + (c.dir ? countFiles(c) : 1), 0)
+const treeRows = computed(() => {
+  const rows = []
+  const walk = (node, depth) => {
+    // 目录在前、文件在后，同级按名称排序（与常见 IDE 一致）
+    const kids = Object.values(node.children).sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1))
+    for (const k of kids) {
+      if (k.dir) {
+        const open = !collapsed.value[k.path]
+        rows.push({ type: 'dir', name: k.name, path: k.path, depth, open, count: countFiles(k) })
+        if (open) walk(k, depth + 1)
+      } else {
+        rows.push({ type: 'file', name: k.name, path: k.path, depth })
+      }
+    }
+  }
+  walk(fileTree.value, 0)
+  return rows
+})
+watch(fileNames, (names) => {
+  if (picked.value && !names.includes(picked.value)) picked.value = ''
+})
+function toggleDir(path) {
+  collapsed.value = { ...collapsed.value, [path]: !collapsed.value[path] }
+}
 
 /** 非安全上下文（http://IP）或未授权时 navigator.clipboard 不可用 → 隐藏 textarea + execCommand 兜底 */
 function legacyCopy(text) {
@@ -103,27 +160,67 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
     </div>
 
     <div v-if="tab === 'code'" class="pane">
-      <div class="filebar">
-        <span class="file">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.5L9 2.5z"/><path d="M9 2.5v3h3"/></svg>
-          {{ currentFile || 'index.html' }}
-        </span>
-        <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
-        <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
-        <button class="btn sm ghost" :class="{ failed: copyState === 'fail' }" :disabled="!activeVersion" @click="copy">{{ copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制' }}</button>
-      </div>
-      <div v-if="fileNames.length > 1" class="filelist">
-        <button v-for="n in fileNames" :key="n" class="fchip mono" :class="{ on: n === currentFile }" :title="n" @click="picked = n">{{ n }}</button>
-      </div>
-      <div v-if="activeVersion" class="code-scroll">
-        <div class="code mono">
-          <div v-for="(ln, i) in lines" :key="i" class="ln">
-            <span class="no">{{ i + 1 }}</span><span class="tx">{{ ln }}</span>
+      <div class="codepane">
+        <!-- 左：工程文件树（目录可折叠） -->
+        <div v-if="activeVersion" class="tree" :class="{ collapsed: !treeOpen }">
+          <div class="tree-head">
+            <span>工程结构</span><span class="tree-count mono">{{ fileNames.length }} 文件</span>
+          </div>
+          <div class="tree-scroll" role="tree">
+            <div class="trow root" title="工程根目录">
+              <svg class="ticon chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.5L7.5 6l-4 3.5" /></svg>
+              <svg class="ticon folder" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.2a1 1 0 0 1 1-1h3.1l1.3 1.5H13a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.2z" /></svg>
+              <span class="tname">{{ rootName }}</span>
+            </div>
+            <div
+              v-for="r in treeRows"
+              :key="r.path"
+              class="trow"
+              :class="{ dir: r.type === 'dir', on: r.type === 'file' && r.path === currentFile }"
+              :style="{ paddingLeft: 10 + r.depth * 14 + 'px' }"
+              :title="r.path"
+              role="treeitem"
+              @click="r.type === 'dir' ? toggleDir(r.path) : (picked = r.path)"
+            >
+              <template v-if="r.type === 'dir'">
+                <svg class="ticon chev" :class="{ closed: !r.open }" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.5L7.5 6l-4 3.5" /></svg>
+                <svg class="ticon folder" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.2a1 1 0 0 1 1-1h3.1l1.3 1.5H13a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.2z" /></svg>
+                <span class="tname">{{ r.name }}</span>
+                <span class="tcount mono">{{ r.count }}</span>
+              </template>
+              <template v-else>
+                <svg class="ticon fileicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.5L9 2.5z" /><path d="M9 2.5v3h3" /></svg>
+                <span class="tname">{{ r.name }}</span>
+              </template>
+            </div>
           </div>
         </div>
-      </div>
-      <div v-else class="blank">
-        <p>生成代码后，可以在这里查看 React 工程源码（<code>index.html</code> / <code>src/*.jsx</code> / <code>src/styles.css</code> / <code>package.json</code>）。</p>
+
+        <!-- 右：代码查看区 -->
+        <div class="viewer">
+          <div class="filebar">
+            <button v-if="activeVersion" class="tree-toggle" type="button" :title="treeOpen ? '收起工程结构' : '展开工程结构'" aria-label="切换工程结构显示" @click="treeOpen = !treeOpen">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="1.6" /><path d="M6 2.5v11" /></svg>
+            </button>
+            <span class="file">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.5L9 2.5z"/><path d="M9 2.5v3h3"/></svg>
+              {{ currentFile || 'index.html' }}
+            </span>
+            <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
+            <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
+            <button class="btn sm ghost" :class="{ failed: copyState === 'fail' }" :disabled="!activeVersion" @click="copy">{{ copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制' }}</button>
+          </div>
+          <div v-if="activeVersion" class="code-scroll">
+            <div class="code mono">
+              <div v-for="(ln, i) in lines" :key="i" class="ln">
+                <span class="no">{{ i + 1 }}</span><span class="tx">{{ ln }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-else class="blank">
+            <p>生成代码后，可以在这里查看 React 工程源码（<code>index.html</code> / <code>src/*.jsx</code> / <code>src/styles.css</code> / <code>package.json</code>）。</p>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -165,15 +262,48 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 .close-btn:hover { background: var(--panel-3); color: var(--text); }
 
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.filebar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-.filebar + .filelist { border-top: none; }
-.filelist { flex: none; display: flex; gap: 5px; padding: 6px 12px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
-.fchip {
-  flex: none; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line);
-  background: transparent; color: var(--dim); font-size: 10.5px; white-space: nowrap; cursor: pointer; transition: 0.14s;
+
+/* 代码页签：左侧工程文件树 + 右侧代码区 */
+.codepane { flex: 1; min-height: 0; display: flex; }
+.tree {
+  flex: none; width: 196px; min-width: 0; display: flex; flex-direction: column;
+  border-right: 1px solid var(--line); background: rgba(8, 10, 16, 0.35);
 }
-.fchip:hover { color: var(--text); border-color: var(--line-2); }
-.fchip.on { background: var(--panel-3); color: var(--text); border-color: var(--line-2); }
+.tree.collapsed { display: none; }
+.tree-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 9px 10px 7px 12px; font-size: 10.5px; color: var(--dim); letter-spacing: 0.4px;
+}
+.tree-count { font-size: 9.5px; color: var(--dim); opacity: 0.85; }
+.tree-scroll { flex: 1; overflow: auto; padding: 0 4px 14px 4px; scrollbar-width: thin; }
+.trow {
+  display: flex; align-items: center; gap: 4px; height: 25px; padding-right: 8px;
+  border-radius: 6px; font-size: 11.5px; color: #a7b0c4; white-space: nowrap; cursor: pointer; user-select: none;
+  transition: background 0.1s, color 0.1s;
+}
+.trow:hover { background: rgba(255, 255, 255, 0.045); color: var(--text); }
+.trow.root { padding-left: 9px; font-weight: 600; color: #cfd5e4; cursor: default; }
+.trow.root:hover { background: transparent; color: #cfd5e4; }
+.trow.dir { color: #b4bdd2; }
+.trow.on { background: rgba(123, 119, 238, 0.18); color: #eef1fa; }
+.trow.on:hover { background: rgba(123, 119, 238, 0.24); }
+.tname { overflow: hidden; text-overflow: ellipsis; }
+.tcount { margin-left: auto; padding-left: 6px; font-size: 9.5px; color: #566077; }
+.ticon { flex: none; width: 12px; height: 12px; color: #7c869d; }
+.ticon.chev { width: 9px; height: 9px; transition: transform 0.12s; transform: rotate(90deg); }
+.ticon.chev.closed { transform: rotate(0deg); }
+.ticon.folder { color: #8b90e6; }
+.ticon.fileicon { color: #7f8aa3; }
+.trow.on .ticon.fileicon { color: #c3c7ff; }
+
+.viewer { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.filebar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.tree-toggle {
+  flex: none; width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
+  border: none; border-radius: 6px; background: transparent; color: var(--dim); cursor: pointer; transition: 0.14s;
+}
+.tree-toggle:hover { background: var(--panel-3); color: var(--text); }
+.tree-toggle svg { width: 13px; height: 13px; }
 .file { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); flex: 1; }
 .file svg { width: 13px; height: 13px; color: #8f9ab0; }
 .size { font-size: 10.5px; color: var(--dim); }
