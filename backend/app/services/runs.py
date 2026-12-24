@@ -32,6 +32,7 @@ from ..cache import (
 from ..config import get_settings
 from ..db import pool, row_to_dict
 from ..schemas import AlexRequest, MikePlanRequest, RuntimeErrorReport
+from .runtime_check import runtime_check
 from .verifier import check_lines, verify_files
 
 log = logging.getLogger("atoms.runs")
@@ -694,13 +695,36 @@ def _tool_lines(tool_calls: list[str]) -> list[str]:
 
 
 async def _run_verifier(
-    run_id: uuid.UUID, project_id: uuid.UUID, files: dict[str, str], title: str, round_no: int
+    run_id: uuid.UUID,
+    project_id: uuid.UUID,
+    files: dict[str, str],
+    title: str,
+    round_no: int,
+    version_id: uuid.UUID | None = None,
 ) -> dict:
-    """Verifier 静态校验步骤：返回 verify_files 的 report，并已发出 step / verify.result 事件。"""
+    """Verifier 校验步骤：静态检查 + 通过后用 headless Chromium 做后端运行时验证。
+
+    返回合并后的 report（checks / errors / passed），并已发出 step / verify.result 事件。
+    静态检查不通过时不跑运行时验证（页面本身已不合法）。
+    """
     step = await _start_step(run_id, project_id, "verifier", title)
     report = verify_files(files)
-    detail = check_lines(report) + ["运行时错误：由预览页 onerror / unhandledrejection 实时上报"]
+    detail = check_lines(report)
+    if not report["passed"]:
+        detail.append("运行时验证：静态检查未通过，未执行")
     await _finish_step(uuid.UUID(step["id"]), run_id, project_id, "done" if report["passed"] else "failed", detail)
+
+    if report["passed"] and version_id is not None:
+        runtime_step = await _start_step(run_id, project_id, "verifier", "后端运行验证（headless Chromium）")
+        base = get_settings().self_base_url.rstrip("/")
+        url = f"{base}/preview/{project_id}/{version_id}/index.html"
+        rt = await runtime_check(url)
+        await _finish_step(
+            uuid.UUID(runtime_step["id"]), run_id, project_id, "done" if rt["passed"] else "failed", rt["detail"]
+        )
+        report["checks"].extend(rt["checks"])
+        report["errors"].extend(rt["errors"])
+        report["passed"] = report["passed"] and rt["passed"]
     await emit_event(
         project_id, run_id, "verify.result",
         {"round": round_no, "passed": report["passed"], "checks": report["checks"], "errors": report["errors"]},
@@ -766,7 +790,9 @@ async def execute_generation_run(run_id: uuid.UUID) -> None:
 
         if not await _transition_to_verifying(run_id, project_id):
             return  # 已被取消
-        report = await _run_verifier(run_id, project_id, result.files, "构建与运行时检查", round_no=1)
+        report = await _run_verifier(
+            run_id, project_id, result.files, "静态校验（结构 / 脚本 / 样式 / 资源）", round_no=1, version_id=version["id"]
+        )
         if report["passed"]:
             await _mark_succeeded(run_id, project_id, version["id"])
             return
@@ -870,7 +896,9 @@ async def _repair_loop(
 
         if not await _transition_to_verifying(run_id, project_id, round=round_no + 1):
             return  # 已被取消
-        report = await _run_verifier(run_id, project_id, result.files, "二次校验", round_no=round_no + 1)
+        report = await _run_verifier(
+            run_id, project_id, result.files, "二次校验", round_no=round_no + 1, version_id=version["id"]
+        )
         if report["passed"]:
             await _mark_succeeded(run_id, project_id, version["id"])
         else:

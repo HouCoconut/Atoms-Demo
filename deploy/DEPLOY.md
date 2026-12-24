@@ -47,6 +47,21 @@ python3 -m venv /opt/atoms/venv
 
 写 `/opt/atoms/backend/.env`（参考 `.env.example`）：`DEEPSEEK_API_KEY`、`POSTGRESQL_HOST=127.0.0.1/USER=atoms/PASSWORD=<同上>/DB=atoms_demo`、`REDIS_HOST=127.0.0.1`、`ALLOWED_ORIGINS=https://<域名>`。表在启动时自动建（`app/sql/schema.sql`）。
 
+### 运行时验证依赖（headless Chromium）
+
+`Verifier` 的第二层「后端运行验证」用 Playwright 驱动 headless Chromium 真实打开预览页。可选安装；未安装时该步骤自动降级为「跳过」，不影响静态校验与生成：
+
+```bash
+/opt/atoms/venv/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple playwright
+PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright /opt/atoms/venv/bin/playwright install chromium
+# Debian bookworm 系：playwright install-deps 会按 Ubuntu 的 t64 包名找不到包，手动装这组即可
+apt-get install -y libxkbcommon0 libgbm1 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+  libdbus-1-3 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libasound2 libpango-1.0-0 libcairo2 libglib2.0-0 \
+  libx11-xcb1 libxcb-dri3-0 libxtst6
+```
+
+`deploy/atoms.service` 已设置 `Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`；`config.py` 另有一层目录兜底。
+
 ```bash
 chmod 600 /opt/atoms/backend/.env
 chown -R atoms:atoms /opt/atoms/backend /opt/atoms/venv

@@ -48,6 +48,8 @@ class Settings:
     redis_port: int = 6379
     redis_db: int = 0
     redis_prefix: str = "atoms:"
+    # 后端自访问地址（运行时验证用 headless Chromium 打开预览 URL）
+    self_base_url: str = "http://127.0.0.1:8000"
 
 
 @lru_cache(maxsize=1)
@@ -82,4 +84,5 @@ def get_settings() -> Settings:
         redis_port=int(os.getenv("REDIS_PORT", "6379")),
         redis_db=int(os.getenv("REDIS_DB", "0")),
         redis_prefix=os.getenv("REDIS_PREFIX", "atoms:"),
+        self_base_url=os.getenv("ATOMS_SELF_BASE_URL", "http://127.0.0.1:8000"),
     )

@@ -2,7 +2,7 @@
 
 类 Atoms 的多智能体应用生成系统（ROOT 笔试 Demo）。
 
-> 一句话 → **意图路由（Router）** 判断你要做什么：想生成/修改页面 → **Mike** 规划并产出 Spec → 人工 Approve → **Alex** 写代码 → **Verifier** 校验（静态检查 + 预览页运行时错误上报，有错则触发 Alex 自动修复 1 轮）→ 预览 → 多轮修改 → 版本回滚；咨询问题 → 直接如实回答；要查实时信息 → **DeepSeek 联网搜索**并附来源；意图不明确 → 反问澄清。
+> 一句话 → **意图路由（Router）** 判断你要做什么：想生成/修改页面 → **Mike** 规划并产出 Spec → 人工 Approve → **Alex** 写代码 → **Verifier** 校验（静态检查 → headless Chromium 后端运行验证 → 预览页运行时错误上报，有错则触发 Alex 自动修复 1 轮）→ 预览 → 多轮修改 → 版本回滚；咨询问题 → 直接如实回答；要查实时信息 → **DeepSeek 联网搜索**并附来源；意图不明确 → 反问澄清。
 
 前后端已全链路接入真实环境：**DeepSeek**（Router / Mike / Alex / 对话回复 / `deepseek_web_search` 联网搜索）、**PostgreSQL**（项目、消息、run、步骤、事件、版本）、**Redis**（事件 Pub/Sub、项目锁与轮次锁），前端不再包含 Mock 引擎或示例模板。
 
@@ -20,6 +20,7 @@ backend/                    FastAPI + deepagents + LangChain + LangGraph
   app/services/turns.py     消息轮次：位置解析 → 意图路由 → build 分流到 run，chat/search/clarify 直接回复
   app/services/geo.py       地理位置：经纬度反向地理编码（BigDataCloud）+ IP 城市估算（pconline → ipwho.is → ipinfo.io）
   app/services/verifier.py  Verifier 确定性静态校验
+  app/services/runtime_check.py  Verifier 后端运行时验证（headless Chromium 真实加载预览页）
   app/db.py, cache.py, config.py, schemas.py
   app/sql/schema.sql        projects / messages / runs / steps / events / versions
   scripts/                  test_mike.py、test_alex.py、e2e_smoke.py
@@ -66,6 +67,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - 前端本地 `npm run build`，把 `backend/app` + `frontend/dist` 打包上传，服务器不需要访问 GitHub
 - nginx 对 `/api/` 必须 `proxy_buffering off` 且长超时，否则 SSE 事件会被缓冲、长连接被切断
 - 后端单 worker；重启（`systemctl restart atoms`）时 `KillSignal=SIGINT` 触发优雅退出，重启后按 Redis 实例心跳/run 归属恢复被中断的 run
+- 运行时验证依赖 headless Chromium：`pip install playwright` + `playwright install chromium`（装到 `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`，Debian 系还需 `libxkbcommon0 libgbm1 libnss3` 等系统库）；未安装时校验步骤自动降级为「跳过」，不影响静态校验与生成
 
 ## 已实现的能力（全部走真实后端）
 
@@ -88,7 +90,7 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - 新的用户消息会让尚未处理的位置卡片自动过期（`expired`），过期/已处理的卡片不能再提交（409）
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
 - **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
-- **Verifier 校验**：确定性静态检查（HTML 结构、script/style 配对、受限存储 API、外部资源）；预览 iframe 注入脚本捕获 `error` 与 `unhandledrejection`，经 `postMessage` 上报后端
+- **Verifier 校验**：两层确定性校验（非 LLM）。① **静态检查**：HTML 结构、script/style 配对、受限存储 API、外部资源；② **后端运行验证**：静态检查通过后，后端用 headless Chromium 真实打开预览 URL（与 iframe 相同的 CSP sandbox），等 JS 渲染完成后检查「页面可加载（HTTP 200）」「页面已渲染内容（可见文本 / 可交互元素 / 图形）」「无未捕获异常（pageerror）」「无 console.error」「基础交互无异常（点击一个安全的主按钮后仍无报错）」五项，步骤明细逐行给出 ✓/✕。任一项不过都会带着具体错误进入同一修复链路（错误文案形如 `运行时验证未通过：无未捕获异常（Uncaught TypeError: ...）`）；预览 iframe 仍保留 `error` / `unhandledrejection` 上报作为用户打开预览后的兜底
 - **自动修复闭环（≤1 轮）**：静态检查不过自动进入 `fixing`；运行时错误上报触发同一修复链路（`检测到运行时异常` → `根据错误日志自动修复` → 新版本 → `二次校验` → `succeeded / failed`）；超限返回 409。**浏览器扩展噪音不计入**：预览注入的上报脚本、前端 `reportFromPreview` 与后端 `submit_runtime_errors` 三层都会丢弃来源 / 调用栈 / 消息指向 `*-extension://`（如 MetaMask 的 `Failed to connect to MetaMask`）的报错，不占用修复轮次、不会在生成完正常版本后又自动多生成一个「修复版」，所以一次生成就是最终版本；超限的 409 前端静默处理，不再弹红色提示横幅。**修复目标版本正确**：只有当前预览版本（`projects.active_version_id`）正好是该 run 产出时才受理上报，否则返回 `{accepted:false, ignored:"stale-version"}` 静默忽略（回滚到旧版本后旧预览页的报错不会触发修复）；修复基于 active 版本而不是最新版本，回滚后不会去改最新版
 - **多轮修改**：带上一版文件 + Spec + 最近对话；每轮产出不可变新版本 `v1, v2, ...`
 - **预览**：iframe 加载 `/preview/{project}/{version}/index.html`（响应期注入上报脚本，落库文件保持干净；响应头带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups`，即使「新窗口打开」也在独立不透明源里运行，生成页无法以应用同源身份调用 `/api`）；支持版本切换、刷新、新窗口（原工具条上的「桌面 / 手机」尺寸切换与预览上方的模拟浏览器地址条已移除，预览区就是一块干净的应用画布）
@@ -171,13 +173,13 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - **Responder（对话 / 澄清 / 搜索）**：`chat_reply` / `clarify_reply` 用 `ChatDeepSeek` 直接生成（system prompt 约束简洁、如实、不编造 Markdown 标题）；`web_search_reply` 直接 `POST {DEEPSEEK_BASE_URL}/chat/completions`，带 `tools:[{"type":"deepseek_web_search"}]` 与 `thinking:{"type":"disabled"}`（非思考模式，约 2–5s），从响应 `server_tool_calls[].calls[].sources` 与 `annotations[].url_citation` 汇总来源（去重、上限 `SEARCH_MAX_SOURCES=6`）；服务端工具不计费，仅计 token
 - **Mike（Team Leader）**：`deepseek-flash`、`reasoning_effort=low`、`ToolStrategy(MikePlan)`；对 DeepSeek 偶发的函数参数 JSON 尾部多余字符有 `raw_decode` 兜底 + 重试 1 次
 - **Alex（Engineer）**：`deepseek-flash`、`reasoning_effort=low`；`create_deep_agent` 自带文件工具，产物从 `state["files"]` 提取（缺失时从 `write_file / edit_file` 工具调用参数抢救），要求最后输出一行版本说明。**阶梯式自动重试**（`run_alex`）：首次 `max_tokens=65536`（官方思考模式默认值，思考 token 与回答共用预算）→ 第二次 `131072` → 第三次 `131072` + 降规模提示词（最多 4 区块 / 每区 3 卡片、不复述 HTML 与思考过程、允许先写骨架再 `edit_file` 分块补齐）。三次都用同一份用户消息与 Spec，按 `(预算, 是否降规模)` 缓存 agent；任一次产出完整 `index.html` 即结束，用量累计所有尝试。失败后 run 进入 `failed`，前端还有「重试」按钮可用原指令重跑
-- **Verifier（确定性步骤，非 LLM）**：静态检查见 `services/verifier.py`；运行时错误由预览页上报
+- **Verifier（确定性步骤，非 LLM）**：静态检查见 `services/verifier.py`；后端运行时验证见 `services/runtime_check.py`（headless Chromium 加载 `/preview/{project}/{version}/index.html`，实测渲染与报错，Playwright 未安装时降级跳过）；运行时错误另有预览页上报
 - 模型、超时、修复轮数、搜索来源数、建议生成超时均可在 `backend/.env` 调整（见 `.env.example` 的 `ROUTER_* / REPLY_* / SEARCH_* / SUGGEST_TIMEOUT_S`）
 
 ## 已知边界与后续优先级
 
-- 生成产物限定单文件 `index.html`（无多页路由 / 构建步骤），多文件与框架工程化是后续演进方向
-- 运行时校验依赖预览页上报（用户打开预览才触发），无头浏览器端到端校验（Playwright）列为 P1
+- 生成产物限定单文件 `index.html`（无多页路由 / 构建步骤），多文件与框架工程化（真 React 工程产物）是后续演进方向
+- 运行时验证为「加载 + 渲染 + 异常捕获 + 单个主按钮点击探测」，不是完整的交互用例回放；运行时错误上报仍保留为用户打开预览后的兜底
 - chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
 - 地理位置：浏览器定位只在用户点击卡片里的「浏览器精确定位」时才调用，且需要安全上下文（HTTPS 或 localhost）并授权；被拒绝/不可用时卡片内提示改用「使用当前城市」或手动输入。「使用当前城市」由服务端按 IP 估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市按用户给的城市名直接使用，不做行政区划校验
 - 下一步修改建议：异步生成（不阻塞版本完成），用 `deepseek-flash` 且有 `reasoning_effort=low` + 较大 `max_tokens`（模型偶尔会先输出一段思考，预算过小会被思考吃满导致正文为空）；只对「该功能上线后」新产出的版本生成，旧版本无建议；建议的话语权完全在模型，可能与页面已有能力轻微重复
