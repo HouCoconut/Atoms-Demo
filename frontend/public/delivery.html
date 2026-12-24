@@ -226,7 +226,7 @@
     <li>构建在共享工具链上离线执行（不跑用户自定义构建脚本、不做 <code>npm install</code>）；Node / 工具链未安装时构建步骤自动降级跳过。</li>
     <li>运行时验证为「加载 + 渲染 + 异常捕获 + 单个主按钮点击探测」，不是完整交互用例回放；数据持久化为项目级 localStorage 快照（≤100 键 / ≤64KB），无登录体系、不跨设备同步。</li>
     <li>数据按项目整份回写、后写覆盖先写：同一项目在多标签页 / 多设备同时打开时以最后一次写入为准，不做按键合并或版本冲突检测；存储接口无鉴权，不做跨账号隔离。</li>
-    <li>尚未做登录与多租户隔离；题目要求无需注册，故未做鉴权与限流。</li>
+    <li>尚未做登录与多租户隔离：题目要求无需注册，故未做鉴权与限流，<strong>所有 <code>/api</code> 接口均公开可调用</strong>；除数据回写 <code>POST /api/projects/{id}/storage</code> 外，<code>GET /api/versions/{id}/download</code>、<code>POST /api/stack-cards/{id}/confirm</code>、<code>POST /api/location-cards/{id}/confirm</code>、<code>POST /api/runs/{id}/approve|decline|cancel</code> 等都以 UUID 作为唯一凭证（知道 id 即可读写或操作对应项目 / 任务），<code>/api/agents/mike/plan</code> 甚至无需凭证且会消耗 DeepSeek 额度；公网部署需自行收敛访问面。</li>
     <li>消息队列仅在前端串行接力：不持久化（刷新/切换会话后清空），不能并发插话或「立即发送」抢占正在跑的任务，需要抢占得先「停止」当前生成。</li>
     <li>地理位置浏览器精确定位需安全上下文并授权；IP 估算依赖公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市不做行政区划校验。</li>
     <li>下一步修改建议话语权完全在模型，可能与页面已有能力轻微重复。</li>
