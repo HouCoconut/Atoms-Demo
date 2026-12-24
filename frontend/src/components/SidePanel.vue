@@ -185,6 +185,7 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
         <div v-if="activeVersion" class="tree" :class="{ collapsed: !treeOpen }">
           <div class="tree-head">
             <span>工程结构</span>
+            <span v-if="activeVersion" class="vlabel mono" :title="`当前代码版本：${activeVersion.label}`">{{ activeVersion.label }}</span>
             <span class="tree-count mono" :title="`${fileNames.length} 个源文件`">{{ fileNames.length }} 文件</span>
             <button
               class="tree-dl"
@@ -236,7 +237,6 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.5L9 2.5z"/><path d="M9 2.5v3h3"/></svg>
               {{ currentFile || 'index.html' }}
             </span>
-            <span v-if="activeVersion" class="vlabel mono" :title="`当前代码版本：${activeVersion.label}`">{{ activeVersion.label }}</span>
             <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
             <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
             <span v-if="zipState === 'fail'" class="copy-tip">下载失败，请重试</span>
@@ -306,6 +306,7 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
   flex: none; display: flex; align-items: center; gap: 7px;
   padding: 8px 8px 6px 12px; font-size: 10.5px; color: var(--dim); letter-spacing: 0.4px;
 }
+.tree-head .vlabel { padding: 0 6px; font-size: 10px; line-height: 17px; letter-spacing: 0; }
 .tree-count { margin-left: auto; font-size: 9.5px; color: var(--dim); opacity: 0.85; white-space: nowrap; }
 .tree-dl {
   flex: none; width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
