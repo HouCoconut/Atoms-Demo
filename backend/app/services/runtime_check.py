@@ -12,6 +12,8 @@ import asyncio
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 from typing import Any, Callable
 
@@ -24,12 +26,16 @@ if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and os.name != "nt" and os.pat
 # 1.8G 小内存机器：同一时间只允许一个 Chromium 实例
 _SEM = asyncio.Semaphore(1)
 
+# 服务以非 root 用户（systemd User=atoms）运行，Chromium 原生沙箱可用。
+# 注意 Playwright 的 chromium_sandbox 默认 False，会自行注入 --no-sandbox；必须显式置 True，
+# 让每个任务的独立进程 + 独立 profile 目录里的渲染进程真正受 Chromium 进程级沙箱约束。
+# 再加 V8 堆上限，避免单个生成页把内存吃满；与 45s 总超时、并发 1、用完即删一起构成资源与隔离约束。
 _LAUNCH_ARGS = [
-    "--no-sandbox",
     "--disable-dev-shm-usage",
     "--disable-gpu",
     "--disable-extensions",
     "--disable-background-networking",
+    "--js-flags=--max-old-space-size=256",
 ]
 _NAV_TIMEOUT_MS = 15000
 _SETTLE_MS = 700
@@ -130,10 +136,17 @@ async def _probe(async_playwright: Callable, url: str) -> dict:
     console_errors: list[str] = []
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True, args=_LAUNCH_ARGS)
+        # 每个任务独立 profile 目录，用完即删，不复用上次任务的浏览器状态
+        user_data_dir = tempfile.mkdtemp(prefix="atoms-chromium-")
+        ctx = await p.chromium.launch_persistent_context(
+            user_data_dir=user_data_dir,
+            headless=True,
+            chromium_sandbox=True,
+            args=_LAUNCH_ARGS,
+            viewport={"width": 1280, "height": 800},
+        )
         try:
-            ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
-            page = await ctx.new_page()
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             page.on("pageerror", lambda e: page_errors.append(str(e)))
 
             def _on_console(msg: Any) -> None:
@@ -227,4 +240,5 @@ async def _probe(async_playwright: Callable, url: str) -> dict:
             stats = {"load_ms": load_ms, "status": status, **metrics}
             return _build_report(checks, stats)
         finally:
-            await browser.close()
+            await ctx.close()
+            shutil.rmtree(user_data_dir, ignore_errors=True)
