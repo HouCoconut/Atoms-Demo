@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from functools import lru_cache
 from typing import Any
@@ -74,23 +75,73 @@ def _collect_usage(messages: list[Any]) -> tuple[int, int, list[str]]:
     return tokens_in, tokens_out, tool_calls
 
 
-def _salvage_invalid_tool_call(state: dict[str, Any]) -> MikePlan | None:
-    """DeepSeek 偶尔会在函数参数 JSON 末尾多吐字符导致解析失败。
+_FENCE_RE = re.compile(r"```")
+_BASE_SUFFIXES = ("", "}", "]", "}]", "}}", "]]", "}]}")
 
-    这里从 invalid_tool_calls 里用 raw_decode 取出第一个完整 JSON 对象再校验，
-    避免整次调用白跑（Malformed args 在真实调用中出现过，见开发记录）。
+
+def _closing_suffix(text: str) -> str:
+    """扫一遍括号栈，推导末尾需要补的闭合串（忽略字符串字面量内的括号）。"""
+    stack: list[str] = []
+    in_str = esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]" and stack and stack[-1] == ch:
+            stack.pop()
+    return ('"' if in_str else "") + "".join(reversed(stack))
+
+
+def _candidate_bodies(args: str) -> list[str]:
+    """从畸形参数里裁出几个可能的 JSON 正文：原样 / 去代码围栏 / 截到最后一个结构字符。"""
+    start = args.find("{")
+    if start < 0:
+        return []
+    body = args[start:].strip()
+    out = [body]
+    cut = _FENCE_RE.split(body, maxsplit=1)[0].rstrip()
+    if cut and cut not in out:
+        out.append(cut)
+    last = None
+    for m in re.finditer(r'[}\]"]', cut):
+        last = m
+    if last:
+        trimmed = cut[: last.end()]
+        if trimmed and trimmed not in out:
+            out.append(trimmed)
+    return out
+
+
+def _salvage_invalid_tool_call(state: dict[str, Any]) -> MikePlan | None:
+    """DeepSeek 偶尔会把结构化工具参数写坏：末尾少括号、多吐字符或包一层代码围栏。
+
+    这里做确定性的轻量修复（跳过围栏 / 定位首个 { / 按括号栈补闭合串），再用 raw_decode
+    取出第一个完整 JSON 对象并按 MikePlan 校验，避免整次调用白跑。
+    实测畸形形态：根对象缺最外层 }（最多见）、尾部多一个 }、acceptance 数组未闭合、围栏未闭合。
     """
     decoder = json.JSONDecoder()
     for m in reversed(state.get("messages", [])):
         for itc in getattr(m, "invalid_tool_calls", None) or []:
             if itc.get("name") != "MikePlan":
                 continue
-            args = (itc.get("args") or "").lstrip()
-            try:
-                obj, _ = decoder.raw_decode(args)
-                return MikePlan.model_validate(obj)
-            except Exception:  # noqa: BLE001 —— 换下一条尝试
-                continue
+            args = (itc.get("args") or "").strip()
+            for body in _candidate_bodies(args):
+                auto = _closing_suffix(body)
+                for suffix in dict.fromkeys(("", auto, *_BASE_SUFFIXES)):
+                    try:
+                        obj, _ = decoder.raw_decode(body + suffix)
+                        return MikePlan.model_validate(obj)
+                    except Exception:  # noqa: BLE001 —— 换下一个候选 / 下一条 invalid call
+                        continue
     return None
 
 
