@@ -194,5 +194,6 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 - chat / search / clarify 不创建 run：用量（路由 + 回复 tokens）记在 assistant 消息的 `meta` 里，不出现在 runs 统计中；联网搜索的内容与时效由 DeepSeek 服务端工具决定，Router 产生的 `queries` 仅作记录，实际检索词由搜索模型自行改写
 - 地理位置：浏览器定位只在用户点击卡片里的「浏览器精确定位」时才调用，且需要安全上下文（HTTPS 或 localhost）并授权；被拒绝/不可用时卡片内提示改用「使用当前城市」或手动输入。「使用当前城市」由服务端按 IP 估算——IP 取 `X-Forwarded-For` 首个地址，若部署在反向代理后需由代理透传该头，否则会落到服务器出口 IP；反查依赖 BigDataCloud / pconline 等公开免费服务，不可用时降级为「无位置」而不阻塞对话；手输城市按用户给的城市名直接使用，不做行政区划校验
 - 下一步修改建议：异步生成（不阻塞版本完成），用 `deepseek-flash` 且有 `reasoning_effort=low` + 较大 `max_tokens`（模型偶尔会先输出一段思考，预算过小会被思考吃满导致正文为空）；只对「该功能上线后」新产出的版本生成，旧版本无建议；建议的话语权完全在模型，可能与页面已有能力轻微重复
+- 生成应用数据按项目整份回写、后写覆盖先写：`POST /api/projects/{id}/storage` 把整份快照 upsert 进 `project_storage`（`ON CONFLICT DO UPDATE SET data = EXCLUDED.data`），同一项目在多标签页 / 多设备同时打开时以最后一次写入为准，不做按键合并或 version/CAS 冲突检测；该接口目前也无鉴权，不做跨账号隔离
 - 尚未做登录与多租户隔离；高并发演进（执行面独立 Worker、Redis Streams、对象存储、沙箱池）见 `docs/architecture-design.md` 与 `docs/mvp-scope.md`
 - 消息队列仅在前端串行接力：不持久化（刷新页面 / 切换会话后清空），也不能像 Atoms 那样并发插话或「立即发送」抢占正在跑的任务（后端一个项目同一时刻只允许一个轮次 / 一个活跃 run，需要抢占得先「停止」当前生成）
