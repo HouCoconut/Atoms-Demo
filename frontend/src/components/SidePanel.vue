@@ -1,11 +1,13 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { state, activeVersion, setActiveVersion, closeDrawer } from '../store'
+import { state, activeVersion, setActiveVersion, closeDrawer, downloadSourceZip } from '../store'
 
 // 当前页签直接由右侧抽屉状态决定：null（关闭）时保持默认「代码」
 const tab = computed(() => state.drawer || 'code')
 const copyState = ref('') // '' | 'ok' | 'fail'
+const zipState = ref('') // '' | 'busy' | 'ok' | 'fail'
 let copyTimer = null
+let zipTimer = null
 
 function setTab(t) {
   state.drawer = t
@@ -144,6 +146,24 @@ async function copy() {
   }, ok ? 1400 : 2800)
 }
 
+async function downloadZip() {
+  if (zipState.value === 'busy' || !activeVersion.value) return
+  zipState.value = 'busy'
+  clearTimeout(zipTimer)
+  try {
+    await downloadSourceZip(activeVersion.value)
+    zipState.value = 'ok'
+    zipTimer = setTimeout(() => {
+      zipState.value = ''
+    }, 1800)
+  } catch (e) {
+    zipState.value = 'fail'
+    zipTimer = setTimeout(() => {
+      zipState.value = ''
+    }, 2800)
+  }
+}
+
 const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 </script>
 
@@ -208,6 +228,17 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
             </span>
             <span class="size mono">{{ sizeKb }} KB<span v-if="fileNames.length > 1"> / {{ totalKb }} KB</span></span>
             <span v-if="copyState === 'fail'" class="copy-tip">请手动选中代码复制（Ctrl+C）</span>
+            <span v-if="zipState === 'fail'" class="copy-tip">下载失败，请重试</span>
+            <button
+              class="btn sm ghost zip-btn"
+              :class="{ failed: zipState === 'fail' }"
+              :disabled="!activeVersion || zipState === 'busy'"
+              :title="`下载 ${activeVersion?.label || ''} 的完整工程源码 ZIP`"
+              @click="downloadZip"
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v8m0 0 3-3m-3 3-3-3"/><path d="M2.6 11.4v1.3a1.3 1.3 0 0 0 1.3 1.3h8.2a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg>
+              {{ zipState === 'busy' ? '下载中…' : zipState === 'ok' ? '已下载' : zipState === 'fail' ? '下载失败' : '下载 ZIP' }}
+            </button>
             <button class="btn sm ghost" :class="{ failed: copyState === 'fail' }" :disabled="!activeVersion" @click="copy">{{ copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制' }}</button>
           </div>
           <div v-if="activeVersion" class="code-scroll">
@@ -304,6 +335,8 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false 
 }
 .tree-toggle:hover { background: var(--panel-3); color: var(--text); }
 .tree-toggle svg { width: 13px; height: 13px; }
+.zip-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.zip-btn svg { width: 13px; height: 13px; flex: none; }
 .file { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); flex: 1; }
 .file svg { width: 13px; height: 13px; color: #8f9ab0; }
 .size { font-size: 10.5px; color: var(--dim); }

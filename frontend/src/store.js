@@ -1190,6 +1190,26 @@ if (typeof window !== 'undefined') {
 
 /* ---------------- 版本 / 预览 / 导出 ---------------- */
 
+/** 下载某一版本的完整工程源码 ZIP（后端提供干净源码：package.json / index.html / src/** / vite.config.js）。 */
+export async function downloadSourceZip(version) {
+  if (!version?.id) return ''
+  const res = await fetch(`${API}/versions/${version.id}/download`, { method: 'GET' })
+  if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`)
+  const blob = await res.blob()
+  const cd = res.headers.get('content-disposition') || ''
+  const m = /filename="?([^";]+)"?/i.exec(cd)
+  const filename = (m && decodeURIComponent(m[1])) || `atoms-${version.label || 'source'}.zip`
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30000)
+  return filename
+}
+
 export function setActiveVersion(id) {
   if (!state.versions.some((v) => v.id === id)) return
   state.activeVersionId = id
