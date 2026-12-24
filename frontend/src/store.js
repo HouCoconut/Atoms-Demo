@@ -1139,12 +1139,35 @@ function reportFromPreview(payload) {
   })
 }
 
+let storageSyncTimer = null
+let pendingStorage = null
+
+// 预览页注入的 localStorage 兼容层把变更 postMessage 出来 → 防抖回写后端（按项目保存，刷新/重开工作台后恢复）
+function scheduleStorageSync(payload) {
+  const pid = state.project?.id
+  if (!pid || !payload || typeof payload !== 'object') return
+  pendingStorage = { pid, local: payload.local || {} }
+  if (storageSyncTimer) return
+  storageSyncTimer = setTimeout(async () => {
+    storageSyncTimer = null
+    const job = pendingStorage
+    pendingStorage = null
+    if (!job) return
+    try {
+      await api(`/projects/${job.pid}/storage`, { method: 'POST', body: { data: { local: job.local } } })
+    } catch {
+      /* 回写失败不打扰用户：下次写入会再试 */
+    }
+  }, 600)
+}
+
 if (typeof window !== 'undefined') {
-  // 预览 iframe（sandbox，无 same-origin）里注入的脚本通过 postMessage 上报 onerror / unhandledrejection
+  // 预览 iframe（sandbox，无 same-origin）里注入的脚本通过 postMessage 上报 onerror / unhandledrejection 与存储变更
   window.addEventListener('message', (e) => {
     const d = e.data
-    if (!d || d.source !== 'atoms-preview' || d.type !== 'runtime-error') return
-    reportFromPreview(d.payload)
+    if (!d || d.source !== 'atoms-preview') return
+    if (d.type === 'runtime-error') reportFromPreview(d.payload)
+    else if (d.type === 'storage-sync') scheduleStorageSync(d.payload)
   })
   window.addEventListener('resize', () => fitLayout())
   // Esc 关闭右侧代码/版本抽屉；P 暂停 / 继续处理队列（输入框内打字时不触发）

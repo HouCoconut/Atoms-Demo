@@ -1,7 +1,8 @@
 """Verifier：确定性的静态校验步骤（不走 LLM）。
 
-运行时错误由预览页的 onerror / unhandledrejection 实时上报（见 api.py 的 /runtime-errors），
-这里负责生成后、修复后的静态检查：结构完整、标签配对、无受限 API、无外链。
+运行时错误由预览页的 onerror / unhandledrejection 实时上报（见 api.py 的 /runtime-errors）；
+后端 headless Chromium 运行验证见 runtime_check.py。这里负责生成后、修复后的静态检查：
+结构完整、标签配对、存储/外链等资源约束。
 """
 from __future__ import annotations
 
@@ -9,27 +10,11 @@ import re
 
 _SIZE_MIN = 200
 
-# 受限 iframe（sandbox 无 allow-same-origin）里访问这些 API 会抛 SecurityError。
-# 但生成页面普遍把存储访问包在 try/catch 里并做内存态降级（刷新即重置），属于安全写法，
-# 不应被静态检查拦下进入无意义的自动修复；真正的运行时错误由预览页 onerror 上报链路兜底。
-_STORAGE_API_RE = re.compile(r"(?:localStorage|sessionStorage)\s*[.\[]|indexedDB\s*[.\[]|document\.cookie")
-_TRY_OPEN_RE = re.compile(r"\btry\s*\{", re.I)
-_CATCH_CLOSE_RE = re.compile(r"\}\s*catch\b", re.I)
-_GUARD_BEFORE = 600
-_GUARD_AFTER = 200
-
-
-def _storage_guarded(html: str, positions: list[int]) -> bool:
-    """每个受限存储访问点是否真的被 try{...}catch 紧邻包裹。
-
-    只检查「命中点前有 try{、后有 }catch」，避免页面别处存在无关的 try/catch 就把裸调用误放行。
-    """
-    for pos in positions:
-        before = html[max(0, pos - _GUARD_BEFORE): pos]
-        after = html[pos: min(len(html), pos + _GUARD_AFTER)]
-        if not _TRY_OPEN_RE.search(before) or not _CATCH_CLOSE_RE.search(after):
-            return False
-    return True
+# 生成页可以用 localStorage 持久化：预览注入的存储兼容层（api.py 的 _STORAGE_SHIM）会在页面脚本之前
+# 接管 window.localStorage，写入经 postMessage 回写后端、按项目保存，刷新 / 重开工作台后恢复。
+# 所以 localStorage 只做提示不再判失败；indexedDB / document.cookie 未被兼容层接管，仍不可用。
+_LOCAL_STORAGE_RE = re.compile(r"localStorage\s*[.\[]")
+_OTHER_STORAGE_RE = re.compile(r"indexedDB\s*[.\[]|document\.cookie")
 
 
 def verify_files(files: dict[str, str]) -> dict:
@@ -55,19 +40,18 @@ def verify_files(files: dict[str, str]) -> dict:
     sc = len(re.findall(r"</style\s*>", html, re.I))
     checks.append({"name": "内联样式配对", "ok": so == sc, "note": f"<style> × {so}"})
 
-    hits = list(_STORAGE_API_RE.finditer(html))
-    used = sorted({m.group(0) for m in hits})
-    guarded = _storage_guarded(html, [m.start() for m in hits])
-    if not used:
-        storage_note = "未使用 localStorage 等"
-    elif guarded:
-        storage_note = "命中 " + "、".join(used[:3]) + "（已 try/catch 降级）"
+    use_local = bool(_LOCAL_STORAGE_RE.search(html))
+    other = sorted({m.group(0) for m in _OTHER_STORAGE_RE.finditer(html)})
+    if use_local:
+        storage_note = "使用 localStorage（预览兼容层已接管，按项目保存，刷新保留）"
     else:
-        storage_note = "命中 " + "、".join(used[:3]) + "（裸调用，受限 iframe 内会抛异常）"
+        storage_note = "未使用本地存储，刷新后状态重置"
+    if other:
+        storage_note += "；另命中 " + "、".join(other[:2]) + "（不可用）"
     checks.append(
         {
-            "name": "无受限存储访问",
-            "ok": not used or guarded,
+            "name": "数据持久化",
+            "ok": not other,
             "note": storage_note,
         }
     )

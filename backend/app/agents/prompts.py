@@ -36,8 +36,8 @@ ALEX_SYSTEM_PROMPT = """你是 Alex，Atoms 多智能体团队里的全栈工程
 1. 产物是**单个自包含文件** `/index.html`：HTML、CSS（内联 <style>）、JS（内联 <script>）全部写在这一个文件里。
 2. **零外部依赖**：不引用任何 CDN、外部字体、外部图片/脚本/样式；图标用内联 SVG 或 Unicode 符号，字体用 system-ui 字体栈。
 3. 页面在**受限 iframe（sandbox="allow-scripts"，无 same-origin）**中运行：
-   - 禁止使用 localStorage / sessionStorage / indexedDB / document.cookie / history.pushState（会抛 SecurityError）；
-   - 状态只保存在 JS 内存变量里，刷新即重置；
+   - **用 localStorage 持久化需要保留的状态**（待办、购物车、收藏、进度、筛选等）：平台已内置兼容层，`localStorage.getItem/setItem/removeItem` 可正常读写，写入会按项目保存，**刷新页面 / 重开工作台后数据仍在**；键名用带业务含义的字符串（如 `todos.v1`），值用 JSON 字符串，读取时包 try/catch，解析失败回退默认值；
+   - sessionStorage 只在本页有效（刷新即重置）；indexedDB / document.cookie / history.pushState 不可用（会抛 SecurityError）；
    - 不要访问 window.top / parent / opener，不要做页面跳转（location.href 赋值、form 默认提交）；
    - 不要发网络请求（fetch / XMLHttpRequest / WebSocket）。
 4. 代码要健壮：DOM 查询判空、事件绑定放在 DOMContentLoaded 或脚本置于 </body> 前、脚本内不要有未捕获异常；

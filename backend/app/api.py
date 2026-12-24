@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import time
 import uuid
 import zipfile
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import cache
 from .agents.mike import MikeError, run_mike
+from .db import pool
 from .schemas import GeoPoint, LocationConfirm, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport
 from .services import geo as geo_svc
 from .services import runs as svc
@@ -43,6 +45,19 @@ _MEDIA_TYPES = {
 _PREVIEW_REPORTER = """<script>(function(){function send(m){try{parent.postMessage({source:'atoms-preview',type:'runtime-error',payload:m},'*')}catch(e){}}function ext(s){return /-extension:\\/\\/|Failed to connect to MetaMask/i.test(String(s||''))}window.addEventListener('error',function(e){var f=String((e&&e.filename)||''),st=String((e&&e.error&&e.error.stack)||'');if(ext(f)||ext(st))return;send({message:String((e&&e.message)||'Script error'),source:(f.split('/').pop()||'index.html'),lineno:Number((e&&e.lineno)||0),colno:Number((e&&e.colno)||0),stack:st.slice(0,1200)});},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason,st=String((r&&r.stack)||'');if(ext(st)||ext(String((r&&r.message)||'')))return;send({message:'Unhandled rejection: '+String((r&&r.message)||r),source:'index.html',lineno:0,colno:0,stack:st.slice(0,1200)});});})();</script>"""
 
 
+# 预览时注入的本地存储兼容层：沙箱 iframe（opaque origin）里原生 localStorage 会抛 SecurityError，
+# 这里在页面任何脚本之前把 window.localStorage / sessionStorage 接管成内存表：
+#   - 初始值来自服务端按项目保存的快照（project_storage），刷新页面 / 重开工作台后数据仍在；
+#   - localStorage 写入经 postMessage 发给主站，由主站回写 /api/projects/{id}/storage（防抖 600ms）；
+#   - sessionStorage 只在本页有效，不持久化。
+_STORAGE_SHIM = """<script>(function(){var initial=__SNAPSHOT__;var localMap={};try{var src=(initial&&initial.local)||{};for(var k in src){if(Object.prototype.hasOwnProperty.call(src,k))localMap[k]=String(src[k]);}}catch(e){}var sessionMap={};var timer=null;function push(){if(timer)return;timer=setTimeout(function(){timer=null;try{parent.postMessage({source:'atoms-preview',type:'storage-sync',payload:{local:localMap}},'*');}catch(e){}},80);}function make(map,persist){var api={getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(map,k)?map[k]:null;},setItem:function(k,v){map[String(k)]=String(v);if(persist)push();},removeItem:function(k){delete map[String(k)];if(persist)push();},clear:function(){for(var k in map){if(Object.prototype.hasOwnProperty.call(map,k))delete map[k];}if(persist)push();},key:function(i){var ks=Object.keys(map);return(i>=0&&i<ks.length)?ks[i]:null;}};try{Object.defineProperty(api,'length',{get:function(){return Object.keys(map).length;}});}catch(e){}return api;}var ls=make(localMap,true),ss=make(sessionMap,false);try{Object.defineProperty(window,'localStorage',{value:ls,configurable:true});}catch(e){}try{Object.defineProperty(window,'sessionStorage',{value:ss,configurable:true});}catch(e){}})();</script>"""
+
+_MAX_STORAGE_KEYS = 100
+_MAX_STORAGE_VALUE = 8192
+_MAX_STORAGE_BYTES = 64 * 1024
+_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.I)
+
+
 class ProjectCreate(BaseModel):
     name: str | None = Field(default=None, max_length=60)
 
@@ -58,6 +73,57 @@ def _http(exc: Exception) -> HTTPException:
     if isinstance(exc, svc.ConflictError):
         return HTTPException(status_code=409, detail=str(exc))
     return HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
+
+
+def _clean_storage(raw: object) -> dict:
+    """清洗生成应用回写的 localStorage 数据：只保留 {"local": {str: str}}，限制键数量与体积。"""
+    local = raw.get("local") if isinstance(raw, dict) else None
+    out: dict[str, str] = {}
+    total = 0
+    if isinstance(local, dict):
+        for k, v in local.items():
+            if len(out) >= _MAX_STORAGE_KEYS:
+                break
+            if not (isinstance(k, str) and isinstance(v, str)):
+                continue
+            k2, v2 = k[:120], v[:_MAX_STORAGE_VALUE]
+            total += len(k2.encode("utf-8")) + len(v2.encode("utf-8")) + 4
+            if total > _MAX_STORAGE_BYTES:
+                break
+            out[k2] = v2
+    return {"local": out}
+
+
+async def _load_storage(project_id: uuid.UUID) -> dict:
+    try:
+        async with pool().acquire() as conn:
+            data = await conn.fetchval("SELECT data FROM project_storage WHERE project_id = $1", project_id)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 —— 读不到就当空快照，不影响预览
+        return {}
+
+
+def _inject_storage_shim(content: str, snapshot: dict) -> str:
+    """把存储兼容层尽早注入（先于页面脚本执行），初始值来自服务端快照。
+
+    优先插在 <meta charset> 之后：放在 <head> 最前面会把编码声明推到 1024 字节之外导致乱码。
+    """
+    payload = json.dumps(snapshot, ensure_ascii=False).replace("</", "<\\/")
+    shim = _STORAGE_SHIM.replace("__SNAPSHOT__", payload)
+    m = re.search(r"<meta\b[^>]*charset[^>]*>", content, re.I)
+    if m:
+        return content[: m.end()] + shim + content[m.end():]
+    m = _HEAD_OPEN_RE.search(content)
+    if m:
+        return content[: m.end()] + shim + content[m.end():]
+    m = re.search(r"<html\b[^>]*>", content, re.I)
+    if m:
+        return content[: m.end()] + shim + content[m.end():]
+    return shim + content
+
+
+class ProjectStorageUpdate(BaseModel):
+    data: dict = Field(default_factory=dict)
 
 
 # ---------------- 项目 ----------------
@@ -98,6 +164,29 @@ async def rollback(project_id: uuid.UUID, body: RollbackRequest) -> dict:
         raise HTTPException(status_code=422, detail="version_id 不是合法的 UUID") from exc
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from exc
+
+
+# ---------------- 生成应用的数据持久化（预览 localStorage 兼容层回写） ----------------
+
+@router.post("/projects/{project_id}/storage")
+async def save_project_storage(project_id: uuid.UUID, body: ProjectStorageUpdate) -> dict:
+    """预览页 localStorage 变更回写：按项目保存，下次打开预览注入快照恢复。"""
+    cleaned = _clean_storage(body.data)
+    try:
+        async with pool().acquire() as conn:
+            exists = await conn.fetchval("SELECT 1 FROM projects WHERE id = $1", project_id)
+            if not exists:
+                raise HTTPException(status_code=404, detail="项目不存在")
+            await conn.execute(
+                "INSERT INTO project_storage (project_id, data, updated_at) VALUES ($1, $2, now()) "
+                "ON CONFLICT (project_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()",
+                project_id, cleaned,
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from exc
+    return {"ok": True, "keys": len(cleaned["local"])}
 
 
 # ---------------- 消息 → 意图路由 → run / 回复 ----------------
@@ -312,6 +401,8 @@ async def preview_file(project_id: uuid.UUID, version_id: uuid.UUID, path: str =
     if content is None:
         raise HTTPException(status_code=404, detail=f"文件不存在：{name}")
     if name.lower().endswith((".html", ".htm")):
+        # 先注入 localStorage 兼容层（含项目持久化快照），再在 </body> 前注入运行时错误上报脚本
+        content = _inject_storage_shim(content, await _load_storage(project_id))
         low = content.lower()
         idx = low.rfind("</body>")
         content = (content[:idx] + _PREVIEW_REPORTER + content[idx:]) if idx != -1 else content + _PREVIEW_REPORTER

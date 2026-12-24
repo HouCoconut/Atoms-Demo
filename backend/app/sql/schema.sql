@@ -80,3 +80,10 @@ CREATE TABLE IF NOT EXISTS versions (
 ALTER TABLE versions ADD COLUMN IF NOT EXISTS run_id UUID;
 ALTER TABLE versions ADD COLUMN IF NOT EXISTS suggestion TEXT NOT NULL DEFAULT '';  -- 模型生成的下一步修改建议（≤30 字）
 CREATE INDEX IF NOT EXISTS idx_versions_run ON versions(run_id);
+
+-- 生成应用的持久化状态（预览内置 localStorage 兼容层 → 主站回写这里）：按项目保存，换版本 / 刷新工作台后恢复
+CREATE TABLE IF NOT EXISTS project_storage (
+  project_id UUID PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,   -- {"local": {"key": "value", ...}}
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

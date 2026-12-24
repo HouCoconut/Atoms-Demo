@@ -89,8 +89,9 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
   - 已确认的位置静默记录在前端本地缓存（`localStorage` 的 `atoms.geo`）并在后续消息里自动附带，**界面不展示位置胶囊**；清掉该缓存（`clearGeo()`）后，下一个位置类提问会重新在对话流里出卡片请你确认
   - 新的用户消息会让尚未处理的位置卡片自动过期（`expired`），过期/已处理的卡片不能再提交（409）
 - **Mike 规划**：`deepagents + deepseek-flash + ToolStrategy` 输出 `Plan + Spec`，落库为 `runs.plan` 与卡片消息，SSE 推 `card.plan`；新建与修改都停在 `waiting_approval` 等人工 **Approve / Decline**
-- **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链、无 localStorage 等沙箱禁用 API）；首版一次写完，修改/修复先读后改
-- **Verifier 校验**：两层确定性校验（非 LLM）。① **静态检查**：HTML 结构、script/style 配对、受限存储 API、外部资源；② **后端运行验证**：静态检查通过后，后端用 headless Chromium 真实打开预览 URL（与 iframe 相同的 CSP sandbox），等 JS 渲染完成后检查「页面可加载（HTTP 200）」「页面已渲染内容（可见文本 / 可交互元素 / 图形）」「无未捕获异常（pageerror）」「无 console.error」「基础交互无异常（点击一个安全的主按钮后仍无报错）」五项，步骤明细逐行给出 ✓/✕。任一项不过都会带着具体错误进入同一修复链路（错误文案形如 `运行时验证未通过：无未捕获异常（Uncaught TypeError: ...）`）；预览 iframe 仍保留 `error` / `unhandledrejection` 上报作为用户打开预览后的兜底
+- **Alex 编码**：`deepagents` 文件工具（`ls / read_file / write_file / edit_file`）在虚拟工作区产出单文件自包含 `/index.html`（无外链；可用 `localStorage` 持久化需要保留的状态）；首版一次写完，修改/修复先读后改
+- **生成应用的持久化（不只存在内存里）**：预览响应在页面脚本之前注入一层本地存储兼容层（`api.py` 的 `_STORAGE_SHIM`）——在 sandbox iframe（opaque origin，原生 `localStorage` 会抛 SecurityError）里用 `Object.defineProperty` 接管 `window.localStorage` / `window.sessionStorage`：初始值来自服务端按项目保存的快照（`project_storage` 表），`setItem/removeItem/clear` 经 `postMessage` 发给主站，前端防抖 600ms 调 `POST /api/projects/{id}/storage` 回写（键 ≤100 个、单值 ≤8KB、总量 ≤64KB），刷新页面 / 重开工作台后再打开预览自动恢复。**不改沙箱、不给 `allow-same-origin`**
+- **Verifier 校验**：两层确定性校验（非 LLM）。① **静态检查**：HTML 结构、script/style 配对、数据持久化提示（使用 `localStorage` 记为 ✓ 兼容层已接管；`indexedDB`/`document.cookie` 仍判失败）、外部资源；② **后端运行验证**：静态检查通过后，后端用 headless Chromium 真实打开预览 URL（与 iframe 相同的 CSP sandbox），等 JS 渲染完成后检查「页面可加载（HTTP 200）」「页面已渲染内容（可见文本 / 可交互元素 / 图形）」「无未捕获异常（pageerror）」「无 console.error」「基础交互无异常（点击一个安全的主按钮后仍无报错）」五项，步骤明细逐行给出 ✓/✕。任一项不过都会带着具体错误进入同一修复链路（错误文案形如 `运行时验证未通过：无未捕获异常（Uncaught TypeError: ...）`）；预览 iframe 仍保留 `error` / `unhandledrejection` 上报作为用户打开预览后的兜底
 - **自动修复闭环（≤1 轮）**：静态检查不过自动进入 `fixing`；运行时错误上报触发同一修复链路（`检测到运行时异常` → `根据错误日志自动修复` → 新版本 → `二次校验` → `succeeded / failed`）；超限返回 409。**浏览器扩展噪音不计入**：预览注入的上报脚本、前端 `reportFromPreview` 与后端 `submit_runtime_errors` 三层都会丢弃来源 / 调用栈 / 消息指向 `*-extension://`（如 MetaMask 的 `Failed to connect to MetaMask`）的报错，不占用修复轮次、不会在生成完正常版本后又自动多生成一个「修复版」，所以一次生成就是最终版本；超限的 409 前端静默处理，不再弹红色提示横幅。**修复目标版本正确**：只有当前预览版本（`projects.active_version_id`）正好是该 run 产出时才受理上报，否则返回 `{accepted:false, ignored:"stale-version"}` 静默忽略（回滚到旧版本后旧预览页的报错不会触发修复）；修复基于 active 版本而不是最新版本，回滚后不会去改最新版
 - **多轮修改**：带上一版文件 + Spec + 最近对话；每轮产出不可变新版本 `v1, v2, ...`
 - **预览**：iframe 加载 `/preview/{project}/{version}/index.html`（响应期注入上报脚本，落库文件保持干净；响应头带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups`，即使「新窗口打开」也在独立不透明源里运行，生成页无法以应用同源身份调用 `/api`）；支持版本切换、刷新、新窗口（原工具条上的「桌面 / 手机」尺寸切换与预览上方的模拟浏览器地址条已移除，预览区就是一块干净的应用画布）
@@ -160,11 +161,12 @@ python scripts/e2e_smoke.py       # 全链路：规划→审批→生成→自�
 | GET | `/api/projects/{id}/stream?after=` | SSE：`id:` + `data:`(JSON)；支持 `Last-Event-ID` / `?after=` 续传 |
 | GET | `/api/projects/{id}/events?after=&limit=` | 事件回放（非 SSE） |
 | POST | `/api/projects/{id}/rollback` | `{version_id}` 切换当前版本 |
+| POST | `/api/projects/{id}/storage` | 生成应用的 localStorage 状态回写（`{data:{local:{k:v}}}`，按项目 upsert 到 `project_storage`，限制键数/体积）→ `{ok, keys}`；删除项目时级联删除 |
 | GET | `/api/runs/{id}` | run 详情（含 steps） |
 | POST | `/api/runs/{id}/approve` / `decline` / `cancel` | 审批：approve 后自动后台生成；非法状态 409 |
 | POST | `/api/runs/{id}/runtime-errors` | 预览页上报运行时错误 → 202 `{accepted, repair_round}`；扩展脚本噪音返回 `{accepted:false, ignored:"browser-extension"}`（不占轮次、不修）；状态不符或超修复上限 409 |
 | GET | `/api/versions/{id}` / `/api/versions/{id}/download` | 版本详情；下载 ZIP（干净源码） |
-| GET | `/preview/{project_id}/{version_id}/{path}` | 预览产物（HTML 响应期注入错误上报脚本，`no-store`） |
+| GET | `/preview/{project_id}/{version_id}/{path}` | 预览产物（HTML 响应期注入 localStorage 兼容层快照 + 错误上报脚本，`no-store`） |
 | POST | `/api/agents/mike/plan` | 直连 Mike（不落库，调试用） |
 
 ### Agent 说明
