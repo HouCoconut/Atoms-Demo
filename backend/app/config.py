@@ -50,6 +50,8 @@ class Settings:
     redis_prefix: str = "atoms:"
     # 后端自访问地址（运行时验证用 headless Chromium 打开预览 URL）
     self_base_url: str = "http://127.0.0.1:8000"
+    # 直连 Agent 调试接口令牌：留空即默认关闭 /api/agents/*（公网无鉴权会消耗 DeepSeek 额度）
+    debug_api_token: str = ""
     # React 工程构建（Vite）：Node 可执行文件、共享工具链（react / react-dom / vite / @vitejs/plugin-react）、临时目录、超时
     node_bin: str = "node"
     react_toolchain_dir: str = "/opt/atoms/react-toolchain"
@@ -90,6 +92,7 @@ def get_settings() -> Settings:
         redis_db=int(os.getenv("REDIS_DB", "0")),
         redis_prefix=os.getenv("REDIS_PREFIX", "atoms:"),
         self_base_url=os.getenv("ATOMS_SELF_BASE_URL", "http://127.0.0.1:8000"),
+        debug_api_token=os.getenv("ATOMS_DEBUG_API_TOKEN", "").strip(),
         node_bin=os.getenv("ATOMS_NODE_BIN", "node"),
         react_toolchain_dir=os.getenv("ATOMS_REACT_TOOLCHAIN", "/opt/atoms/react-toolchain"),
         build_tmp_dir=os.getenv("ATOMS_BUILD_TMP", "/tmp/atoms-build"),

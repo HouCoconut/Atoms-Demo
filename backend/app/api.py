@@ -1,6 +1,7 @@
 """HTTP API：项目 / 消息创建 run / SSE 事件流 / 审批 / 取消 / 运行时错误上报 / 版本与预览。"""
 from __future__ import annotations
 
+import hmac
 import io
 import json
 import re
@@ -8,12 +9,13 @@ import time
 import uuid
 import zipfile
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import cache
 from .agents.mike import MikeError, run_mike
+from .config import get_settings
 from .db import pool
 from .schemas import GeoPoint, LocationConfirm, MikePlanRequest, MikePlanResponse, RollbackRequest, RuntimeErrorReport, StackConfirm
 from .services import geo as geo_svc
@@ -507,7 +509,18 @@ async def geo_ip(request: Request) -> dict:
 # ---------------- 直连 Agent（调试/冒烟，不落库） ----------------
 
 @router.post("/agents/mike/plan", response_model=MikePlanResponse)
-async def mike_plan_direct(req: MikePlanRequest) -> MikePlanResponse:
+async def mike_plan_direct(
+    req: MikePlanRequest,
+    x_debug_token: str | None = Header(default=None, alias="X-Debug-Token"),
+) -> MikePlanResponse:
+    """调试接口：默认关闭，避免公网无凭证直连 Mike 消耗 DeepSeek 额度。
+
+    需同时满足「配置了 ATOMS_DEBUG_API_TOKEN」且「请求头 X-Debug-Token 匹配」；
+    不满足一律返回 404（不暴露接口存在）。公网入口另由 nginx 拒绝 /api/agents/。
+    """
+    expected = get_settings().debug_api_token
+    if not expected or not x_debug_token or not hmac.compare_digest(x_debug_token, expected):
+        raise HTTPException(status_code=404)
     try:
         return await run_mike(req)
     except MikeError as exc:
