@@ -13,11 +13,17 @@ import re
 _REQUIRED = ("index.html", "src/main.jsx", "src/App.jsx")
 _ALLOWED_PACKAGES = {"react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"}
 
-# 生成页可以用 localStorage 持久化：预览注入的存储兼容层（api.py 的 _STORAGE_SHIM）会在页面脚本之前
+# 生成页用 localStorage 持久化：预览注入的存储兼容层（api.py 的 _STORAGE_SHIM）会在页面脚本之前
 # 接管 window.localStorage，写入经 postMessage 回写后端、按项目保存，刷新 / 重开工作台后恢复。
-# 所以 localStorage 只做提示不再判失败；indexedDB / document.cookie 未被兼容层接管，仍不可用。
+# 「有需要持久化的状态却没用 localStorage」判失败并进自动修复链路，避免生成出刷新即丢的应用；
+# 纯展示页 / 只有标量 state（filter、tab）的页面豁免，不误触发修复。
+# indexedDB / document.cookie 未被兼容层接管，仍不可用。
 _LOCAL_STORAGE_RE = re.compile(r"localStorage\s*[.\[]")
 _OTHER_STORAGE_RE = re.compile(r"indexedDB\s*[.\[]|document\.cookie")
+# 集合型初始 state（待办 / 购物车 / 条目列表等用户产生的数据）+ 可输入控件 = 需要持久化的状态。
+# 两者同时命中才判失败：落地页 / 作品集等纯展示页没有 input，不会误伤。
+_STATE_COLLECTION_RE = re.compile(r"useState\s*\(\s*(?:\[|\{|\(\s*\)\s*=>)")
+_USER_INPUT_RE = re.compile(r"<input\b|<textarea\b|<form\b|\bonSubmit\s*=", re.I)
 
 # import ... from 'x' / export ... from 'x' / import('x') / require('x')
 _IMPORT_RE = re.compile(
@@ -109,17 +115,21 @@ def verify_files(files: dict[str, str]) -> dict:
         dep_note = "仅 react / react-dom 与相对导入"
     checks.append({"name": "依赖白名单", "ok": not bad, "note": dep_note})
 
-    # 4. 数据持久化：localStorage 由预览兼容层接管；indexedDB / document.cookie 不可用
+    # 4. 数据持久化：localStorage 由预览兼容层接管；有状态却不用 → 判失败进修复链路
     text_all = "\n".join(v for k, v in files.items() if isinstance(v, str) and k.lower().endswith(_TEXT_EXT))
     use_local = bool(_LOCAL_STORAGE_RE.search(text_all))
     other = sorted({m.group(0) for m in _OTHER_STORAGE_RE.finditer(text_all)})
+    storage_ok = not other
     if use_local:
         storage_note = "数据自动存到服务器"
+    elif _STATE_COLLECTION_RE.search(text_all) and _USER_INPUT_RE.search(text_all):
+        storage_note = "有可持久化的状态却未使用 localStorage，刷新后会丢失；请用 getItem/setItem 保存并在初始化时读回"
+        storage_ok = False
     else:
-        storage_note = "未使用本地存储，刷新后状态重置"
+        storage_note = "未使用本地存储，页面无可持久化状态"
     if other:
         storage_note += "；另命中 " + "、".join(other[:2]) + "（不可用）"
-    checks.append({"name": "数据持久化", "ok": not other, "note": storage_note})
+    checks.append({"name": "数据持久化", "ok": storage_ok, "note": storage_note})
 
     # 5. 无外部资源依赖：不引用 CDN / 外链脚本样式图片字体
     ext: list[str] = []
